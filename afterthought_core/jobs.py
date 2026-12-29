@@ -22,7 +22,7 @@ if not (PLUGIN / "afterthought_core" / "ticks.py").is_file():
 sys.path.insert(0, str(PLUGIN))
 from afterthought_core import ticks
 
-ticks.{function}(Path(__file__).resolve().parents[1])
+ticks.{function}(Path({home!r}))
 '''
 SCRIPTS = {JOB_THINK: ("afterthought_think.py", "think"), JOB_SPEAK: ("afterthought_speak.py", "speak")}
 
@@ -61,7 +61,10 @@ def setup(ctx: Any, deliver: str) -> None:
     scripts.mkdir(parents=True, exist_ok=True)
     plugin = str(Path(__file__).resolve().parents[1])
     for file, function in SCRIPTS.values():
-        (scripts / file).write_text(LAUNCHER.format(plugin=plugin, function=function), encoding="utf-8")
+        # The home is written in: cron follows links before it starts a script, so with a linked scripts folder the
+        # script's own path leads elsewhere, and HERMES_HOME is not always set.
+        launcher = LAUNCHER.format(plugin=plugin, function=function, home=str(home.absolute()))
+        (scripts / file).write_text(launcher, encoding="utf-8")
 
     # no_mcp: without it cron adds every MCP server, and those can write.
     toolsets = ["web", RUN_TOOLSET, "no_mcp"]

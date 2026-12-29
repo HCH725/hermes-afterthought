@@ -10,9 +10,11 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -1438,13 +1440,50 @@ class CronTest(Base):
         store.add_evidence(1, {"memory": "one"})
         self.assertEqual(Store(old).evidence_text(1, "memory").split(), ["one", "two"])
 
+    def run_script(self, name):
+        """The way cron does it: links are followed before the start, and HERMES_HOME is often not set."""
+        env = {k: v for k, v in os.environ.items() if k != "HERMES_HOME"}
+        script = (self.home / "scripts" / jobs.SCRIPTS[name][0]).resolve()
+        return subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=True, env=env).stdout
+
     def test_launcher_is_silent_once_the_plugin_is_gone(self):
-        import subprocess
-        script = self.home / "scripts" / "t.py"
-        script.parent.mkdir()
-        script.write_text(jobs.LAUNCHER.format(plugin="/does/not/exist", function="speak"))
-        done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=True)
-        self.assertEqual(json.loads(done.stdout), {"wakeAgent": False})
+        Commands(self.ctx).run(["setup", "telegram:1"])
+        for file, _ in jobs.SCRIPTS.values():
+            script = self.home / "scripts" / file
+            script.write_text(re.sub(r"(?m)^PLUGIN = .*$", "PLUGIN = Path('/does/not/exist')", script.read_text()))
+        for name in jobs.SCRIPTS:
+            self.assertEqual(json.loads(self.run_script(name)), {"wakeAgent": False})
+
+    def test_scripts_find_their_home_when_the_folder_is_a_link(self):
+        config = self.home / "config-repo"
+        (config / "scripts").mkdir(parents=True)
+        (self.home / "scripts").symlink_to(config / "scripts", target_is_directory=True)
+        state_db(self.home / "state.db", [("a", "local", "user", "hi", time.time() - 2 * HOUR)])
+        (settings.data_dir(self.home) / "settings.json").write_text('{"quiet_start": "00:00", "quiet_end": "00:00"}')
+        Commands(self.ctx).run(["setup", "telegram:1"])
+        self.store.set("force", "follow_up")
+        self.assertEqual(json.loads(self.run_script(JOB_THINK)), {"wakeAgent": True})
+        self.assertEqual((self.store.get("force"), self.store.get("next_mode")), (None, "follow_up"))
+        self.queue(source="chat:a", at=time.time() - 60)
+        self.assertIn("runs out on Friday", self.run_script(JOB_SPEAK))
+        self.assertFalse((config / "plugin-data").exists(), "nothing is written next to the target of the link")
+
+    def test_now_says_when_no_run_began(self):
+        commands = Commands(self.ctx)
+        commands.run(["setup", "telegram:1"])
+        commands.terminal_mode = True
+
+        def now(home):  # where the script looks. It prints the gate, and cron reports a success either way
+            run = mock.patch("afterthought_core.jobs.run_now", lambda *_, **__: ticks.think(home))
+            with run, contextlib.redirect_stdout(io.StringIO()):
+                return commands.run(["now"])
+
+        said = now(self.home / "elsewhere")
+        self.assertIn("No run began.", said)
+        self.assertIn("hermes afterthought setup telegram:1", said)
+        self.assertIn("has not begun", commands.run([]))
+        self.assertIn("/afterthought why", now(self.home))
+        self.assertNotIn("has not begun", commands.run([]))
 
 
 class GithubTest(unittest.TestCase):

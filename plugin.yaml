@@ -1,5 +1,5 @@
 name: afterthought
-version: 0.6.0
+version: 0.6.1
 manifest_version: 2
 api_version: 1
 description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches an idea a day, and writes to you first only when a note passes its checks. Read-only by construction."

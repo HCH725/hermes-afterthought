@@ -157,6 +157,8 @@ class Commands:
             _memory(store, cfg),
             *_other_profiles(cfg),
         ]
+        if store.get("force"):
+            lines.append("The run you asked for has not begun. If that stays so: hermes afterthought now")
         for key, (name, _) in GOOGLE.items():
             if getattr(cfg, key):
                 lines.append(f"{name}: {store.get(f'{key}_error') or 'on'}.")
@@ -226,8 +228,14 @@ class Commands:
         return "\n".join(lines) or "No open threads."
 
     def _do_now(self, rest: list[str], here: str) -> str:
-        self.store().set("force", "idea" if rest[:1] == ["idea"] else "follow_up")
+        store = self.store()
+        store.set("force", "idea" if rest[:1] == ["idea"] else "follow_up")
         jobs.run_now(self.ctx, terminal=self.terminal_mode)
+        # In a terminal the run is over by now. The script clears this mark when it starts one, and cron reports a
+        # success either way.
+        if self.terminal_mode and store.get("force"):
+            to = jobs.find(self.ctx)[JOB_SPEAK].get("deliver")
+            return f"No run began. If cron names no reason above, have the scripts written anew: hermes afterthought setup {to}"
         return "Started. /afterthought why shows what came of it."
 
     def _do_off(self, rest: list[str], here: str) -> str:
