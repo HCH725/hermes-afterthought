@@ -18,11 +18,15 @@ Nobody had asked. It had read the chat about the migration, opened the health pa
 
 **Follows up.** When a chat has gone quiet, it reads what is new and keeps a list of threads: a promise, a postponed decision, a pull request waiting for review, a date. When a thread is due it looks first (GitHub, the web, your earlier chats, your memory) and only then decides whether you need to hear about it.
 
+**Keeps an eye on what you ask for.** Say "tell me when that pull request is merged" or "let me know when it is back in stock". It looks regularly, writes when it has happened, and says so when it gives up. What is on GitHub is checked every half hour without a model.
+
+**Looks into failures.** When one of your cron jobs or the checks of your pull request fail and stay broken for an hour, it looks for the cause and suggests a way out. If no model can run, because the account is empty for example, plain code tells you what broke.
+
 **Watches your mail and calendar, if you let it.** It sees who wrote and the subject of new mail in Gmail, opens the few that matter, and connects them with your calendar and your chats. Off until you [set it up](docs/mail-and-calendar.md).
 
 **Has one idea a day.** It takes something you own, build or once wished for, researches it, and suggests one concrete step. Every idea starts from another angle.
 
-**Lets nothing drop.** With [Hindsight](https://hindsight.ai) connected, it asks once a day what is coming up and what is still open. Every point gets an answer: it is followed, or looked up and found done, or dropped with a reason you can read. Something that has been waiting for you alone for days gets one reminder, never a second.
+**Lets nothing drop.** With [Hindsight](https://hindsight.ai) connected, it asks once a day what is coming up and what is still open. Every point gets an answer: it is followed, or looked up and found done, or dropped with a reason you can read. Something that has been waiting for you alone for days gets one reminder, and another only if you answer "later".
 
 **Checks itself.** Code makes sure that weekdays fit their dates. Then a second model call compares the note with the source it names. If the source says something else, or if something old is presented as new, the note is held back.
 
@@ -52,7 +56,7 @@ Nothing runs before setup. Setup creates two cron jobs, `afterthought-think` and
 
 ## Use
 
-Answer a note as you would answer a person. The assistant has the note in its context, helps you with it, and records your reaction. If you do not answer but act on it in another chat, it notices that too. Topics you turn down stay away.
+Answer a note as you would answer a person. The assistant has the note in its context, helps you with it, and records your reaction. If you do not answer but act on it in another chat, it notices that too. Topics you turn down stay away. Say "later" or "in three days" and the note comes back then, unless it has settled itself.
 
 | Command | |
 |---|---|
@@ -64,7 +68,8 @@ Answer a note as you would answer a person. The assistant has the note in its co
 | `/afterthought settings` | what you changed, and what does not fit |
 | `/afterthought off`, `on` | pause, resume. `off 2h`, `off 3d`, `off today` and `off 2026-12-28` end by themselves |
 | `/afterthought mute <topic>` | no notes about this |
-| `/afterthought 12 stop` | react to note 12: `used`, `known`, `outdated`, `stop` |
+| `/afterthought 12 stop` | react to note 12: `used`, `known`, `outdated`, `stop`, or `later`, `later 3d` |
+| `/afterthought drop 5` | stop keeping an eye on thread 5 |
 
 ![The answer to /afterthought why lists the last runs, the ideas they dropped, and a note that was held back because its source was too old.](docs/why.png)
 

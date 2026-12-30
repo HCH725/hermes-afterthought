@@ -82,6 +82,7 @@ class Settings:
     thread_gap_hours: int = _number(48, 0, 720)
     reminders_per_day: int = _number(1, 0, 10)
     reminder_days: int = _number(3, 0, 60)
+    later_days: int = _number(3, 1, 60)
     busy_minutes: int = _number(10, 0, 240)
     busy_hold_hours: int = _number(3, 0, 48)
     ignored_notes: int = _number(5, 0, 50)
@@ -103,6 +104,12 @@ class Settings:
     # look ahead
     look_ahead: bool = True
     look_ahead_days: int = _number(3, 1, 14)
+    # watching
+    watch_hours: int = _number(24, 1, 720)
+    watch_days: int = _number(30, 1, 365)
+    failed_jobs: bool = True
+    failed_pulls: bool = True
+    failure_minutes: int = _number(60, 0, 1440)
     # source check
     fact_check: bool = True
     news_days: int = _number(30, 1, 365)
@@ -116,6 +123,7 @@ class Settings:
     mail_chars: int = _number(6000, 500, 30000)
     mail_newsletters: list[str] = _names("promotions", "social", "forums", choices=CATEGORIES)
     mail_skip_senders: list[str] = _names()
+    mail_ignore_after: int = _number(3, 0, 50)
     # calendar
     google_calendar: bool = False
     skip_calendars: list[str] = _names()
@@ -270,7 +278,8 @@ def configured() -> dict[str, Any] | None:
 def load(home: Path | None = None) -> Settings:
     """Settings from config.yaml. The last good copy is kept for processes that cannot read it."""
     snapshot = data_dir(home) / "settings.json"
-    raw = configured()
+    # A script knows its home. Where Hermes would open another one, its config.yaml is not ours.
+    raw = configured() if home is None or home.resolve() == hermes_home().resolve() else None
     if raw is None:
         try:
             raw = json.loads(snapshot.read_text(encoding="utf-8"))

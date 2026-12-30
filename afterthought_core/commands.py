@@ -8,7 +8,7 @@ import time
 from datetime import date
 from typing import Any
 
-from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, gate, google, jobs, profiles, settings
+from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, gate, google, jobs, profiles, settings, watch
 from .hindsight import Hindsight
 from .store import VERDICTS, Store
 
@@ -22,7 +22,8 @@ HELP = """/afterthought             what it is doing
 /afterthought off [2h | 3d | today | 2026-12-28]   pause, for good or until then
 /afterthought on          resume
 /afterthought mute <topic> | unmute <topic>
-/afterthought <number> used | known | outdated | stop
+/afterthought <number> used | known | outdated | stop | later [3d | 2026-12-28]
+/afterthought drop <thread>   stop keeping an eye on it
 /afterthought remove      delete its jobs"""
 
 
@@ -152,7 +153,7 @@ class Commands:
             _paused(cfg, store.get("paused")) if gate.paused(store, now) else f"On. Notes go to {found[JOB_SPEAK].get('deliver')}.",
             f"Waiting to be sent: {len(store.notes(0, ('queued',)))}. Sent in 30 days: {len(sent)} "
             f"({', '.join(f'{k} {n}' for k, n in verdicts.items())}).",
-            f"Open threads: {len(store.open_threads())}. Limit today: {gate.daily_limit(store, cfg, now)}.",
+            f"Open threads: {len(store.open_threads())}, {len([t for t in store.open_threads() if watch.of(t)])} of them because you asked. Limit today: {gate.daily_limit(store, cfg, now)}.",
             f"Last run {cfg.local(run['finished']):%d.%m. %H:%M}: {run['summary']}" if run else "No run finished yet.",
             _memory(store, cfg),
             *_other_profiles(cfg),
@@ -162,6 +163,8 @@ class Commands:
         for key, (name, _) in GOOGLE.items():
             if getattr(cfg, key):
                 lines.append(f"{name}: {store.get(f'{key}_error') or 'on'}.")
+        if store.get("github_error"):
+            lines.append(f"GitHub: the last look for failed checks had trouble. {store.get('github_error')}")
         if (cfg.phone_calendar or cfg.phone_reminders) and self.ctx.has_plugin(MOBILE_PLUGIN):
             lines.append(f"Calendar and reminders on the phone: {self._agenda(store)}")
         failed = [n for n in (JOB_THINK, JOB_SPEAK) if found[n].get("last_status") not in (None, "ok")]
@@ -217,6 +220,11 @@ class Commands:
             for note in store.rows("SELECT * FROM notes WHERE run_id=? ORDER BY id", run["id"]):
                 state = f"held back, {note['held_reason']}" if note["state"] == "held" else note["state"]
                 lines.append(f"  #{note['id']} {state}: {_short(note['text'])}")
+        by_code = store.rows(
+            "SELECT * FROM points WHERE outcome<>'' AND run_id IS NULL AND decided>? ORDER BY decided DESC LIMIT 5", time.time() - 3 * 86400
+        )
+        lines += ["Settled without a run:"] * bool(by_code)
+        lines += [f"  - open point, {p['outcome']}: {_short(p['text'])} ({p['reason']})" for p in by_code]
         return "\n".join(lines) or "No run finished yet."
 
     def _do_threads(self, rest: list[str], here: str) -> str:
@@ -224,8 +232,18 @@ class Commands:
         lines = []
         for t in self.store().open_threads():
             when = f" (looks again {cfg.local(t['check_at']):%d.%m. %H:%M})" if t["check_at"] else ""
-            lines.append(f"{t['id']}. {t['title']}{when}")
+            promise = watch.of(t)
+            asked = f", you put off #{promise['again']}" if promise.get("again") else f", you asked: {promise['until']}" if promise else ""
+            lines.append(f"{t['id']}. {t['title']}{asked}{when}")
         return "\n".join(lines) or "No open threads."
+
+    def _do_drop(self, rest: list[str], here: str) -> str:
+        store = self.store()
+        thread = store.one("SELECT * FROM threads WHERE id=? AND state='open'", rest[0]) if rest else None
+        if thread is None:
+            return "Which one? /afterthought threads shows the numbers."
+        store.write("UPDATE threads SET state='closed', outcome='dropped by the user', updated=? WHERE id=?", time.time(), thread["id"])
+        return f"Dropped: {thread['title']}"
 
     def _do_now(self, rest: list[str], here: str) -> str:
         store = self.store()
@@ -262,6 +280,7 @@ class Commands:
         return f"Muted: {', '.join(store.get('muted', [])) or 'nothing'}"
 
     def _do_remove(self, rest: list[str], here: str) -> str:
+        self.store().set("schedules", None)
         return f"Removed {jobs.remove(self.ctx)} jobs. Now: hermes plugins remove afterthought"
 
     def _do_help(self, rest: list[str], here: str) -> str:
@@ -271,14 +290,19 @@ class Commands:
         verdict = rest[0].lower() if rest else ""
         if verdict not in VERDICTS:
             return f"Say one of: {', '.join(VERDICTS)}"
-        if not self.store().record_verdict(number, verdict, " ".join(rest[1:])):
+        cfg, now, words = settings.load(), time.time(), " ".join(rest[1:])
+        at = pause_end(words, cfg, now) if verdict == "later" and words else None
+        if verdict == "later" and words and at is None:
+            return "Later when? For example: later 3d, later 2026-12-28, or just later."
+        done = watch.react(self.store(), cfg, number, verdict, words, now, at)
+        if done is None:
             return f"There is no sent note #{number}."
-        return f"Noted: #{number} {verdict}."
+        return f"Noted: #{number} {verdict}." + (f" It comes back {cfg.local(done['again_at']):%d.%m. %H:%M}." if done else "")
 
     # -- terminal --------------------------------------------------------------
 
     def argparse(self, parser: Any) -> None:
-        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea], google, settings, on, off, mute, remove")
+        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea], google, settings, on, off, mute, drop <thread>, <note> <reaction>, remove")
         parser.set_defaults(func=self.terminal)
 
     def terminal(self, args: Any) -> None:

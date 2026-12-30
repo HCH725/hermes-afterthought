@@ -13,12 +13,13 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS threads (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '',
   due_at REAL, check_at REAL, state TEXT NOT NULL DEFAULT 'open', outcome TEXT NOT NULL DEFAULT '',
-  created REAL NOT NULL, updated REAL NOT NULL);
+  created REAL NOT NULL, updated REAL NOT NULL, watch TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, why_now TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL DEFAULT '', thread_id INTEGER, run_id INTEGER,
   state TEXT NOT NULL, held_reason TEXT NOT NULL DEFAULT '', created REAL NOT NULL, expires_at REAL,
-  sent_at REAL, verdict TEXT NOT NULL DEFAULT '', verdict_reason TEXT NOT NULL DEFAULT '', verdict_at REAL);
+  sent_at REAL, verdict TEXT NOT NULL DEFAULT '', verdict_reason TEXT NOT NULL DEFAULT '', verdict_at REAL,
+  asked INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, mode TEXT NOT NULL, execution TEXT NOT NULL DEFAULT '', started REAL NOT NULL, finished REAL,
   summary TEXT NOT NULL DEFAULT '', considered TEXT NOT NULL DEFAULT '[]', seen TEXT NOT NULL DEFAULT '{}');
@@ -32,7 +33,11 @@ CREATE TABLE IF NOT EXISTS chats (session_id TEXT PRIMARY KEY, last_id INTEGER N
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-VERDICTS = ("used", "known", "outdated", "stop")
+VERDICTS = ("used", "known", "outdated", "stop", "later")
+ADDED = (  # columns that came after a table was first released
+    ("evidence", "text", "TEXT NOT NULL DEFAULT ''"), ("threads", "watch", "TEXT NOT NULL DEFAULT ''"),
+    ("notes", "asked", "INTEGER NOT NULL DEFAULT 0"),
+)
 EVIDENCE_CHARS = 60_000
 SEARCHES = "~searches"  # search results: a note may agree with them, but not name them as its source
 
@@ -42,8 +47,9 @@ class Store:
         self.path = str(path)
         with closing(self._open()) as db, db:
             db.executescript(SCHEMA)
-            if "text" not in {c["name"] for c in db.execute("PRAGMA table_info(evidence)")}:  # made by 0.1
-                db.execute("ALTER TABLE evidence ADD COLUMN text TEXT NOT NULL DEFAULT ''")
+            for table, column, kind in ADDED:
+                if column not in {c["name"] for c in db.execute(f"PRAGMA table_info({table})")}:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
     def _open(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=15)
@@ -154,10 +160,13 @@ class Store:
             f"{tries} runs ended without a word about it", now, tries,
         )
         for ref, text in new:
-            if not self.one("SELECT id FROM points WHERE outcome='' AND ref=? AND text=?", ref, text):
-                self.write("INSERT INTO points (ref, text, created) VALUES (?,?,?)", ref, text, now)
+            self.add_point(ref, text, now)
         self.write("UPDATE points SET asked=asked+1 WHERE outcome=''")
         return self.open_points()
+
+    def add_point(self, ref: str, text: str, now: float) -> int:
+        same = self.one("SELECT id FROM points WHERE outcome='' AND ref=? AND text=?", ref, text)
+        return same["id"] if same else self.write("INSERT INTO points (ref, text, created) VALUES (?,?,?)", ref, text, now)
 
     def decided_points(self, since: float, limit: int = 15) -> list[dict[str, Any]]:
         return self.rows("SELECT * FROM points WHERE outcome<>'' AND decided>=? ORDER BY decided DESC, id LIMIT ?", since, limit)

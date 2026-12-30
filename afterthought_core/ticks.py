@@ -7,7 +7,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import JOB_SPEAK, gate, mail, profiles, settings
+from . import JOB_SPEAK, failures, gate, mail, profiles, settings, watch
 from .store import Store
 
 
@@ -23,6 +23,8 @@ def think(home: Path) -> None:
     try:
         store = Store(settings.data_dir(home) / "data.db")
         cfg, now = settings.load(home), time.time()
+        if gate.awake(store, cfg, now):
+            _look_around(store, home, cfg, now)
         mode = store.get("force") or gate.wake_reason(store, home, cfg, now)
         if not mode and gate.mail_check_due(store, cfg, now):
             mail.check(store, cfg, now)
@@ -34,6 +36,15 @@ def think(home: Path) -> None:
     except Exception:
         _log(home, traceback.format_exc())
     print(json.dumps({"wakeAgent": wake}))
+
+
+def _look_around(store: Store, home: Path, cfg: settings.Settings, now: float) -> None:
+    """What a run may have to know about: changes in what the user waits for, and what broke. Trouble here stops nothing."""
+    for look in (lambda: watch.poll(store, cfg, now), lambda: failures.check(store, home, cfg, now)):
+        try:
+            look()
+        except Exception:
+            _log(home, traceback.format_exc())
 
 
 def speak(home: Path) -> None:
@@ -85,6 +96,8 @@ def label(source: str, cfg: settings.Settings, home: Path) -> str:
         return f"🧠 {where}Hindsight"
     if kind == "thought":
         return f"🧠 {where}Hindsight #{rest.rpartition('/')[2]}"
+    if kind == "cron":
+        return f"⏱️ {where}{failures.job_name(cfg, home, source)}"
     if kind == "github":
         repo, _, number = rest.partition("#")
         return f"https://github.com/{repo}" + (f"/issues/{number}" if number else "")

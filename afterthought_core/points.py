@@ -61,7 +61,7 @@ def missing(store: Store, run: dict[str, Any], answers: list[Any], now: float) -
         )
     return [f"point {number}: {wrong}" for number, wrong in trouble.items()] + [
         f"thread {t['id']} ({t['title']}) is due and was left as it is: set a new check_at or close it"
-        for t in _untouched(store, run, now)
+        for t in _untouched(store, run)
     ]
 
 
@@ -76,7 +76,7 @@ def _objection(store: Store, run_id: int, answer: dict[str, Any]) -> str:
         known = store.one("SELECT id FROM notes WHERE id=? AND run_id=? AND state='queued'", answer.get("note"), run_id)
         return "" if known else "note has to be the number of a note you queued in this run"
     if outcome == "settled":
-        if source.startswith(MEMORY) or not store.evidence_text(run_id, source):
+        if source.startswith((*MEMORY, "cron:")) or not store.evidence_text(run_id, source):
             return "settled needs source: a chat, page or GitHub ref you read in this run that shows it. Memory alone may be behind"
         return ""
     if outcome == "dropped":
@@ -84,11 +84,12 @@ def _objection(store: Store, run_id: int, answer: dict[str, Any]) -> str:
     return f"outcome has to be one of {', '.join(OUTCOMES)}"
 
 
-def _untouched(store: Store, run: dict[str, Any], now: float) -> list[dict[str, Any]]:
-    return [t for t in store.due_threads(now) if t["updated"] < run["started"]]
+def _untouched(store: Store, run: dict[str, Any]) -> list[dict[str, Any]]:
+    """What was due when the run began and still is."""
+    return store.due_threads(run["started"])
 
 
 def let_go(store: Store, run: dict[str, Any], now: float) -> None:
     """End a run that will not answer. Its points stay open for the next one, its due threads wait a day."""
-    for thread in _untouched(store, run, now):
+    for thread in _untouched(store, run):
         store.write("UPDATE threads SET check_at=?, updated=? WHERE id=?", now + 86400, now, thread["id"])

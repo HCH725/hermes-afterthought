@@ -31,11 +31,12 @@ For everything else, a few settings go a long way:
 | fewer notes | `level: quiet`, or take kinds out of `note_kinds` |
 | no notes at night or in the morning | `quiet_start`, `quiet_end` |
 | no reminders about things I left lying | `reminders_per_day: 0` |
+| nothing about failed jobs or checks | `failed_jobs: false`, `failed_pulls: false` |
 | to sleep in on Saturday and Sunday | `weekend_quiet_end: "10:00"` |
 | lower cost | `idea_hour: -1` first, then a lower `runs_per_day` |
 | more ideas | `ideas_per_day: 2` or more |
 | to hear about mail sooner | `mail_gap_minutes: 60` and `mail_check_minutes: 30`, which means more runs |
-| fewer runs because of mail | `mail_gap_minutes: 360`, or `updates` added to `mail_newsletters` |
+| fewer runs because of mail | `mail_ignore_after: 1`, `mail_gap_minutes: 360`, or `updates` added to `mail_newsletters` |
 | some mail kept out entirely | `mail_skip_senders` |
 | another tone, language or focus | `extra_instructions` |
 
@@ -60,6 +61,7 @@ The defaults in these tables are the ones of `normal`.
 | `thread_gap_hours` | 48 | 0 to 720 | shortest time between two notes on the same thread |
 | `reminders_per_day` | 1 | 0 to 10 | about something that waits for you and was forgotten, once each. 0 turns them off |
 | `reminder_days` | 3 | 0 to 60 | how long it has to lie before it is worth a reminder |
+| `later_days` | 3 | 1 to 60 | when a note comes back that you answered with `later`, if you named no time |
 | `busy_minutes` | 10 | 0 to 240 | how long a note waits after your last message |
 | `busy_hold_hours` | 3 | 0 to 48 | how long it waits at most while you keep chatting |
 | `ignored_notes` | 5 | 0 to 50 | after this many in a row without a reaction, one note a day. 0 turns this off |
@@ -94,6 +96,18 @@ The defaults in these tables are the ones of `normal`.
 | `look_ahead` | true | | ask Hindsight once a day what is coming up |
 | `look_ahead_days` | 3 | 1 to 14 | for that question and for the calendars |
 
+## Watching
+
+What you asked it to watch, and [what breaks on its own](how-it-works.md#failures).
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `watch_hours` | 24 | 1 to 720 | how often a run looks at something you asked it to watch. You can name another rhythm when you ask. Issues, pull requests and releases on GitHub are checked with every check for work, for free |
+| `watch_days` | 30 | 1 to 365 | when it gives up, and tells you so |
+| `failed_jobs` | true | | look into cron jobs of yours that failed |
+| `failed_pulls` | true | | look into failed checks on your own open pull requests, drafts aside |
+| `failure_minutes` | 60 | 0 to 1440 | how long something has to stay broken before it counts |
+
 ## Source check
 
 | Setting | Default | Range | |
@@ -116,6 +130,9 @@ How to connect it: [Mail and calendar](mail-and-calendar.md).
 | `mail_chars` | 6000 | 500 to 30000 | how much of an opened mail |
 | `mail_newsletters` | promotions, social, forums | | Gmail categories that never start a run. `updates` is possible too |
 | `mail_skip_senders` | empty | | addresses or domains it never sees, not even in a search |
+| `mail_ignore_after` | 3 | 0 to 50 | after this many unopened mails in a row a sender no longer starts a run. 0 turns this off |
+
+`mail_ignore_after` is about senders: when no run opened any of their last mails, they no longer start one. Their mail still shows up in runs that start for another reason, and the first one a run opens resets the count.
 
 `mail_query` only decides what counts as new. A run can still find other mail by searching. To keep mail out completely, use `mail_skip_senders`.
 

@@ -34,9 +34,9 @@ All numbers on this page are defaults. Each of them is a [setting](settings.md),
 
 It runs at :07 and :37 and costs nothing. It wakes the model for one of these reasons, in this order:
 
-1. a thread is due, or an earlier run ended before it had answered every [open point](#open-points)
+1. a thread is due, something [you asked it to watch](#what-you-ask-it-to-watch) has moved, something [broke](#failures), or an earlier run ended before it had answered every [open point](#open-points)
 2. it is the first check of the day, and Hindsight or a calendar is connected (the look ahead)
-3. new mail has arrived that is not a newsletter, and the last look was at least three hours ago
+3. new mail has arrived that is neither a newsletter nor from a sender whose last three mails nobody needed, and the last look was at least three hours ago
 4. a chat with new messages from you has been quiet for 20 minutes
 5. it is past 15:00 and today's idea is still missing
 
@@ -76,9 +76,27 @@ A run that leaves something out is sent back twice. What is still unanswered the
 
 A thread without a time to look again comes up after a week. One with a due date also comes up the day before.
 
+#### What you ask it to watch
+
+Say it in any chat: "tell me when the pull request is merged", "keep an eye on that ticket, and if they answer, summarize it". The assistant then opens a thread with a promise on it, through its tool `afterthought_watch`. Code keeps the promise:
+
+- The thread stays open until a note about it was accepted. A run cannot close it because it thinks the matter is settled, only because you wrote so in a chat.
+- That note passes the daily limit, the gap and the topics you muted, because you asked for it. Quiet hours and the source check still count.
+- After 30 days, or the day you named, it tells you that nothing has happened and stops.
+
+For an issue, a pull request or the releases of a repository on GitHub, the script compares the state every half hour, without a model. A run starts when it has changed, for new comments at most every three hours, and once a week anyway. For everything else a run looks once a day, or as often as you said.
+
+A time you know in advance is a job for Hermes' own cron jobs.
+
+#### Failures
+
+The script also looks for two things that break on their own: your cron jobs whose last run failed or whose result did not arrive, and failed checks on your open pull requests. What is still broken after an hour becomes an open point, so a run has to say what came of it. It gets the error, and for checks the end of the failed log, and looks for the cause and the way out. What works again before that is never mentioned, and what was already broken when you installed this stays out.
+
+Often the runs fail for the same reason as the job. With an empty model account, nothing with a model in it can tell you. In that case code writes the note itself: the names of the jobs and the error, once a day for the same error.
+
 ### An idea run
 
-It starts from what Hindsight knows about you, the titles of your chats from the last two weeks, and its earlier ideas with your reactions. An angle gives it a direction. The seven built-in ones take turns:
+It starts from what Hindsight knows about you, the titles of your chats from the last two weeks, and its earlier ideas with your reactions, and the candidates that earlier runs dropped, with the reason. An angle gives it a direction. The seven built-in ones take turns:
 
 - something new in the world that changes one of your projects
 - a chore you keep doing by hand
@@ -111,6 +129,7 @@ The model only offers a note. Plain code refuses it when
 - you muted the topic, or answered `stop` to it
 - three notes are already waiting
 - it is a second reminder on the same thread, or more than one reminder that day
+- it is an idea that an earlier run dropped, unless this run says what has changed since
 - it names a weekday that does not belong to its date, like "Friday, 26 December 2026", which is a Saturday
 
 That proves a source was read, not that the note got it right. On its second day it presented a tool as new that had been out for months. So a note that passes goes to a second, small model call. It sees only the note, the source and a few passages of what else was read, and answers three questions: what does the note present as new, which date do the texts give for that, and which statement do they not support?
@@ -142,7 +161,9 @@ Five notes in a row without a reaction lower the limit to one a day.
 
 ## Your reaction
 
-Answer a note as you would answer a person. The assistant has the note in its context, helps you with it, and records one of four reactions: `used`, `known`, `outdated` or `stop`. Later runs see them.
+Answer a note as you would answer a person. The assistant has the note in its context, helps you with it, and records your reaction: `used`, `known`, `outdated`, `stop` or `later`. Later runs see them.
+
+`later` brings the note back after three days, or when you said. A run first looks whether it still holds. If the matter has settled itself, it stays quiet.
 
 Often you do not answer a note but simply do what it says. So a run also looks for that in the chats it reads. It has to quote your words, and code checks that you wrote them in that chat after the note was sent. Only `used`, `known` and `outdated` can be found this way. The reaction then shows the quote, and what you say yourself always replaces it.
 

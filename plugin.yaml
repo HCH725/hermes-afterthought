@@ -1,5 +1,5 @@
 name: afterthought
-version: 0.6.1
+version: 0.7.0
 manifest_version: 2
 api_version: 1
 description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches an idea a day, and writes to you first only when a note passes its checks. Read-only by construction."
@@ -18,6 +18,7 @@ provides_tools:
   - afterthought_note
   - afterthought_done
   - afterthought_reply
+  - afterthought_watch
 provides_hooks:
   - pre_tool_call
   - post_tool_call
@@ -38,6 +39,7 @@ config_schema:
   thread_gap_hours: {type: int, default: 48, label: "Notes: hours between two on one thread", description: "0 allows them right after each other."}
   reminders_per_day: {type: int, default: 1, label: "Reminders: per day", description: "About something that waits for you and was forgotten, once each. 0 turns them off."}
   reminder_days: {type: int, default: 3, label: "Reminders: days something has to lie before", description: "Younger things are only kept an eye on."}
+  later_days: {type: int, default: 3, label: "Reminders: days until a note you put off comes back", description: "When you answer later without a time."}
   busy_minutes: {type: int, default: 10, label: "Notes: minutes to wait after your last message", description: "So that no note arrives in the middle of a chat."}
   busy_hold_hours: {type: int, default: 3, label: "Notes: longest wait for a chat to end, in hours", description: "After that the note is sent anyway."}
   ignored_notes: {type: int, default: 5, label: "Notes: unanswered ones until it slows down", description: "After this many in a row without a reaction it sends one a day. 0 turns this off."}
@@ -56,6 +58,11 @@ config_schema:
   idea_angles: {type: list, default: [], label: "Ideas: your own starting points", description: "A list of sentences, used in turn. Empty uses the built-in seven."}
   look_ahead: {type: bool, default: true, label: "Look ahead: ask Hindsight once a day", description: "One long question about the next days."}
   look_ahead_days: {type: int, default: 3, label: "Look ahead: days", description: "For Hindsight and for the calendars."}
+  watch_hours: {type: int, default: 24, label: "Watching: hours between two looks", description: "For things you asked it to watch. What is on GitHub is checked every half hour for free."}
+  watch_days: {type: int, default: 30, label: "Watching: days until it gives up", description: "It tells you when it does."}
+  failed_jobs: {type: bool, default: true, label: "Failures: look into failed cron jobs", description: "Finds the cause of a failed job and writes when it matters."}
+  failed_pulls: {type: bool, default: true, label: "Failures: look into failed checks", description: "On your own open pull requests, through gh. Drafts are left out."}
+  failure_minutes: {type: int, default: 60, label: "Failures: minutes something has to stay broken", description: "What works again before that is not mentioned."}
   fact_check: {type: bool, default: true, label: "Check: compare each note with its source", description: "A small extra model call before a note is queued."}
   news_days: {type: int, default: 30, label: "Check: days something may be called new"}
   failed_checks: {type: int, default: 3, label: "Check: failed notes until a run gives up"}
@@ -67,6 +74,7 @@ config_schema:
   mail_chars: {type: int, default: 6000, label: "Mail: characters of an opened mail"}
   mail_newsletters: {type: list, default: [promotions, social, forums], label: "Mail: Gmail categories that never start a run", description: "Possible: promotions, social, forums, updates."}
   mail_skip_senders: {type: list, default: [], label: "Mail: senders it never sees", description: "Addresses or whole domains."}
+  mail_ignore_after: {type: int, default: 3, label: "Mail: unopened mails until a sender no longer starts a run", description: "In a row, from the same address. 0 turns this off."}
   google_calendar: {type: bool, default: false, label: "Calendar: read Google Calendar", description: "Once a day, through Google's gwscli, read-only."}
   skip_calendars: {type: list, default: [], label: "Calendar: Google calendars to leave out", description: "By name."}
   phone_calendar: {type: bool, default: true, label: "Calendar: read the calendar on the phone", description: "If the Hermes mobile app shares it."}

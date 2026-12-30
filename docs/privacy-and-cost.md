@@ -9,6 +9,7 @@
 | Questions and searches | your Hindsight server, if you use one |
 | Web searches | your search provider in Hermes. They can hint at what you are working on |
 | Repository names | GitHub, signed in as you |
+| Errors of your failed cron jobs, the end of the log of failed checks | the model your cron jobs use |
 
 Nothing goes to the author of this plugin. There is no telemetry.
 
@@ -27,6 +28,8 @@ As with any agent that reads the web and private data, a malicious page could tr
 - reads `hindsight/config.json` for the server address, asks for `HINDSIGHT_API_KEY` through Hermes, and sends questions and searches to that server
 - in embedded mode, starts the Hindsight daemon you already use, without passing on Hermes' keys
 - runs `gh` with fixed, read-only commands, signed in as you
+- asks GitHub through `gh` every half hour for the checks of your open pull requests, and for the state of what you asked it to watch. `failed_pulls: false` turns the first off
+- reads the state and the last error of your cron jobs from `cron/jobs.json`
 - runs `hermes cron run` for `hermes afterthought now` in a terminal
 - with `gmail` or `google_calendar` on, runs `gwscli` with four fixed read commands, once an hour for the mail count, without Hermes' keys and with its telemetry off
 - with a phone that shares them, asks the Hermes mobile app for the next days of calendar and reminders
@@ -34,7 +37,7 @@ As with any agent that reads the web and private data, a malicious page could tr
 
 ## What it keeps
 
-Everything it remembers is in one file, `~/.hermes/plugin-data/afterthought/data.db`: threads, open points, notes with your reactions, and a short summary of each run. A reaction found in a chat includes up to 200 characters of what you wrote there. The texts a run has read are stored there until it ends, for the source check. A run that dies leaves them there until a later run finishes, a day or more afterwards.
+Everything it remembers is in one file, `~/.hermes/plugin-data/afterthought/data.db`: threads, open points, notes with your reactions, how many mails of a sender went unopened, and a short summary of each run. A reaction found in a chat includes up to 200 characters of what you wrote there. The texts a run has read are stored there until it ends, for the source check. A run that dies leaves them there until a later run finishes, a day or more afterwards.
 
 A note about a mail stays in that file, and when you talk about it, in that chat. If a memory plugin stores your chats, it is there too. Google's [terms for AI tools](https://workspace.google.com/terms/ai-tools), in force from February 2027, limit how long such data may be kept, and want it deleted once you disconnect.
 
@@ -59,7 +62,8 @@ On top of that:
 
 - The source check takes 2,000 to 5,000 input tokens per note, and mostly 400 to 3,000 output tokens (9,000 at worst).
 - With Hindsight, the look ahead and the idea run each ask your server one long question, which runs on that server's own model. One look ahead used 167,000 input tokens there.
-- Mail adds runs. In one inbox with about seven mails a day, half of them newsletters, it came to four or five extra runs on a normal day.
+- Mail adds runs. In one inbox with about seven mails a day, half of them newsletters, it came to four or five extra runs on a normal day. Since 0.7 a sender whose last three mails no run opened starts none.
+- Something you asked it to watch outside GitHub adds a run a day until it has happened.
 
 On a model without prompt caching you pay for all of the input.
 

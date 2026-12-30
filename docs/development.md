@@ -7,7 +7,7 @@ python -m unittest discover -s tests
 hermes plugins validate .
 ```
 
-The tests never touch the machine they run on: they use a temporary home, a stand-in for `gwscli`, and a small fake Hindsight server.
+The tests never touch the machine they run on: they use a temporary home, a stand-in for `gwscli`, a stand-in for `gh`, and a small fake Hindsight server.
 
 ## Where things are
 
@@ -20,6 +20,8 @@ The tests never touch the machine they run on: they use a temporary home, a stan
 | `tools.py` | the tools of a run, and the hook that blocks everything else |
 | `check.py` | the source check |
 | `points.py` | open points: splits an answer into them, and checks what a run says about each |
+| `watch.py` | what the user asked to be told, and notes they put off |
+| `failures.py` | failed cron jobs and checks, found without a model |
 | `moments.py` | finds dates and times in a text: does the weekday fit, which passages does the source check need |
 | `chats.py` | reads one `state.db` |
 | `profiles.py` | the same for all profiles, and the names they carry |

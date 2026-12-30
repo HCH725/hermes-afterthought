@@ -54,7 +54,7 @@ def named(ref: str) -> str:
     kind, _, rest = ref.partition(":")
     if kind == "memory":
         return rest
-    return rest.partition("/")[0] if kind in ("chat", "thought") and "/" in rest else ""
+    return rest.partition("/")[0] if kind in ("chat", "thought", "cron") and "/" in rest else ""
 
 
 def _locate(cfg: Settings, home: Path, key: str) -> tuple[Profile, str]:

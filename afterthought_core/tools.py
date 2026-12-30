@@ -10,7 +10,7 @@ from difflib import get_close_matches
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import JOB_THINK, MOBILE_PLUGIN, brief, check, gate, github, google, mail, points, profiles, settings
+from . import JOB_THINK, MOBILE_PLUGIN, brief, check, gate, github, google, mail, points, profiles, settings, watch
 from .hindsight import Hindsight
 from .store import SEARCHES, VERDICTS, Store
 
@@ -83,7 +83,10 @@ THREAD = _schema(
         "source": {**STR, "description": "The ref it comes from, e.g. chat:<id>."},
         "check_at": {**STR, "description": "When to look again, local time, YYYY-MM-DDTHH:MM."},
         "due_at": {**STR, "description": "The real deadline or appointment, if there is one, YYYY-MM-DDTHH:MM."},
-        "close": {**STR, "description": "Close the thread, with how it ended."},
+        "close": {**STR, "description": (
+            "Close the thread, with how it ended. One the user asked about (asked_for) also needs source: what you read in this "
+            "run that settles it."
+        )},
     },
     [],
 )
@@ -103,6 +106,11 @@ NOTE = _schema(
         "topic": {**STR, "description": "Two or three words that name the subject. Reuse the topic of earlier notes on it."},
         "source": {**STR, "description": "The ref or opened URL that backs it up."},
         "thread_id": {"type": "integer"},
+        "asked_for": {"type": "boolean", "description": (
+            "True when this tells the user what they asked to be told: the asked_for of that thread_id has happened, or its look_by "
+            "has passed. Ends the watch. Leave it out for other news on the thread."
+        )},
+        "despite": {**STR, "description": "Only for an idea that was held back because an earlier run dropped it: what has changed since."},
         "expires_at": {**STR, "description": "When it stops being useful, YYYY-MM-DDTHH:MM, if that is soon."},
     },
     ["kind", "text", "why_now", "topic", "source"],
@@ -146,12 +154,38 @@ REPLY = _schema(
         "number": {"type": "integer"},
         "verdict": {"type": "string", "enum": list(VERDICTS), "description": (
             "used: it helped or they want it. known: they knew already. outdated: wrong or no longer true. "
-            "stop: they do not want notes on this topic."
+            "stop: they do not want notes on this topic. later: not now, bring it up again."
         )},
         "reason": {**STR, "description": "What they said about it, in a few words."},
+        "until": {**STR, "description": "Only for later: when, local time, YYYY-MM-DDTHH:MM. Leave it out if they named no time."},
     },
     ["number", "verdict"],
 )
+
+WATCH = _schema(
+    "afterthought_watch",
+    "Keep an eye on something for the user and tell them when it has happened: a pull request is merged or answered, a release "
+    "is out, a page or a price changes, a mail arrives, something is done. Use this instead of a cron job when they want to hear "
+    "about an event and nobody knows when it comes. For a fixed time or a regular report use a cron job. Without arguments it "
+    "lists what is being watched.",
+    {
+        "title": {**STR, "description": "What it is about, in a few words."},
+        "until": {**STR, "description": "What has to happen, so exact that somebody else could tell. In the user's language."},
+        "then": {**STR, "description": "What the user wants with it: what to tell them, or what to look up or prepare."},
+        "source": {**STR, "description": (
+            "Where to look: owner/repo#12, owner/repo for new releases, or a URL. Without one, the web, chats and mail are searched."
+        )},
+        "every_hours": {"type": "integer", "description": (
+            "Only when the user named a rhythm themselves. Each look costs a model run. Once a day is the default, and GitHub is "
+            "checked every half hour anyway, for free."
+        )},
+        "first_look": {**STR, "description": "When to look first, local time, YYYY-MM-DDTHH:MM, if it cannot happen before."},
+        "give_up": {**STR, "description": "When to stop looking, YYYY-MM-DDTHH:MM, if there is a last day."},
+        "stop": {"type": "integer", "description": "The number of a watch the user no longer wants. Nothing else is needed then."},
+    },
+    [],
+)
+IN_CHATS_ONLY = {REPLY["name"], WATCH["name"]}  # a run must not make promises in the user's name
 
 
 class Tools:
@@ -295,6 +329,7 @@ class Tools:
             head, text = found
             text = self.redact(f"{head.label()}\n{brief.when(cfg, head.at)}\n\n{text}")
             self.add_evidence({ref: text})
+            mail.mattered(self.store(), head.label())
             return {"ref": ref, "newsletter": head.bulk, "text": text}
         if not query:
             return {"error": "pass a query or a ref"}
@@ -318,6 +353,10 @@ class Tools:
         if run and args.get("source"):  # models drop a character of a long id now and then
             args = args | {"source": next(iter(get_close_matches(str(args["source"]), store.evidence(run["id"]), 1, 0.95)), args["source"])}
         thread_id = args.get("thread_id")
+        before = store.one("SELECT * FROM threads WHERE id=?", thread_id)
+        promise = watch.of(before)
+        if promise and args.get("close") and (wrong := self._not_settled(store, run, promise, str(args.get("source") or ""))):
+            return {"error": wrong}
         if thread_id is None:
             title = str(args.get("title") or "").strip()
             if not title:
@@ -329,17 +368,38 @@ class Tools:
                 "INSERT INTO threads (title, detail, source, created, updated) VALUES (?,?,?,?,?)",
                 title, "", str(args.get("source") or ""), now, now,
             )
-        elif store.one("SELECT id FROM threads WHERE id=?", thread_id) is None:
+        elif before is None:
             return {"error": f"there is no thread {thread_id}"}
         for key in ("title", "detail", "source"):
             if args.get(key):
                 store.write(f"UPDATE threads SET {key}=?, updated=? WHERE id=?", self.redact(str(args[key])), now, thread_id)
-        for key in ("check_at", "due_at"):
+        if promise and args.get("check_at"):
+            watch.looked(store, cfg, before, now, _when(args["check_at"], cfg))
+        for key in ("due_at",) if promise else ("check_at", "due_at"):
             if args.get(key):
                 store.write(f"UPDATE threads SET {key}=?, updated=? WHERE id=?", _when(args[key], cfg), now, thread_id)
         if args.get("close"):
             store.write("UPDATE threads SET state='closed', outcome=?, updated=? WHERE id=?", str(args["close"]), now, thread_id)
         return {"thread_id": thread_id, "state": "closed" if args.get("close") else "open"}
+
+    def _not_settled(self, store: Store, run: dict[str, Any] | None, promise: dict[str, Any], source: str) -> str:
+        """Why a thread the user asked about may not be closed yet, or ""."""
+        if run is None:
+            return "no run is open"
+        if promise.get("again"):
+            shown = not source.startswith(points.MEMORY) and store.evidence_text(run["id"], source)
+            return "" if shown else "the user wants to be reminded of this. Pass as source what you read in this run that shows it is settled"
+        if source.startswith("chat:") and source in store.evidence(run["id"]) and self._said_since(source, promise["at"]):
+            return ""
+        return (
+            "the user asked to be told about this, so it stays open until you do: write the note with asked_for. Only if they said in a "
+            "later chat that it is settled, close it with that chat as source"
+        )
+
+    def _said_since(self, ref: str, since: float) -> list[str]:
+        """What the user wrote in a chat after that time."""
+        chat = profiles.read(settings.load(), settings.hermes_home(), ref.removeprefix("chat:"))
+        return [_flat(self.redact(text)) for role, at, text in chat.lines if role == "user" and at > since] if chat else []
 
     def note(self, args: dict[str, Any]) -> Any:
         store, cfg, now = self.store(), settings.load(), time.time()
@@ -349,21 +409,29 @@ class Tools:
         source = str(args.get("source") or "").strip()
         source = clean_url(source) if source.startswith("http") else source
         text = LINK.sub(lambda m: "" if clean_url(m[0]) == source else m[0], str(args.get("text") or ""))
+        thread = store.one("SELECT * FROM threads WHERE id=? AND state='open'", args.get("thread_id"))
+        promise = watch.of(thread)
+        asked = bool(promise) and (args.get("asked_for") is True or "again" in promise)
         draft = gate.Draft(
             kind=str(args.get("kind") or ""), text=self.redact(text.strip()), source=source,
             why_now=str(args.get("why_now") or "").strip(), topic=str(args.get("topic") or "").strip(),
-            thread_id=args.get("thread_id"),
+            thread_id=args.get("thread_id"), asked=asked, again="again" in promise, despite=str(args.get("despite") or "").strip(),
         )
+        draft.why_now += f" (despite an earlier run: {draft.despite})" if draft.despite else ""
         reason = gate.objection(store, cfg, draft, store.evidence(run["id"]), now) or self._unsupported(store, cfg, draft, run["id"], now)
-        expires = _when(args["expires_at"], cfg) if args.get("expires_at") else now + cfg.note_expires_hours * 3600
+        # What the user waits for is not dropped because it could not be sent in time.
+        expires = _when(args["expires_at"], cfg) if args.get("expires_at") else None if asked else now + cfg.note_expires_hours * 3600
         if source.startswith("mail:"):  # the sender is shown below the note, and the inbox may be gone by then
+            mail.mattered(store, store.evidence_text(run["id"], source).partition("\n")[0])
             draft.source += f"|{store.evidence_text(run['id'], source).partition(chr(10))[0]}"
         number = store.write(
-            """INSERT INTO notes (kind, text, why_now, source, topic, thread_id, run_id, state, held_reason, created, expires_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO notes (kind, text, why_now, source, topic, thread_id, run_id, state, held_reason, created, expires_at, asked)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             draft.kind, draft.text, draft.why_now, draft.source, draft.topic, draft.thread_id, run["id"],
-            "held" if reason else "queued", reason or "", now, expires,
+            "held" if reason else "queued", reason or "", now, expires, int(asked),
         )
+        if asked and not reason:
+            watch.told(store, thread, number, now)
         return {"queued": False, "held_back_because": reason} if reason else {"queued": True, "number": number}
 
     def _unsupported(self, store: Store, cfg: settings.Settings, draft: gate.Draft, run_id: int, now: float) -> str | None:
@@ -408,9 +476,8 @@ class Tools:
         ignored = [wrong for r in args.get("reactions") or [] if (wrong := self._seen_reaction(store, run["id"], r))]
         considered = [str(c) for c in args.get("considered") or []]
         for number in args.get("withdraw") or []:
-            store.write(
-                "UPDATE notes SET state='held', held_reason='withdrawn, no longer true' WHERE id=? AND state='queued'", number
-            )
+            if store.write("UPDATE notes SET state='held', held_reason='withdrawn, no longer true' WHERE id=? AND state='queued'", number):
+                watch.untold(store, settings.load(), number, now)
         store.finish_run(run["id"], str(args.get("summary") or ""), considered, now)
         return {"finished": True} | ({"reactions_not_recorded": ignored} if ignored else {})
 
@@ -419,30 +486,73 @@ class Tools:
         seen = seen if isinstance(seen, dict) else {}
         number, ref, words = seen.get("number"), str(seen.get("chat") or "").strip(), _flat(str(seen.get("words") or ""))
         note = store.one("SELECT * FROM notes WHERE id=? AND state='sent'", number)
-        if note is None or note["verdict"]:
+        if note is None or note["verdict"] not in ("", "later"):
             return f"#{number}: there is no sent note without a reaction by that number"
         if seen.get("verdict") not in SEEN_VERDICTS:
             return f"#{number}: verdict must be one of {', '.join(SEEN_VERDICTS)}"
         if not ref.startswith("chat:") or ref not in store.evidence(run_id) or profiles.named(ref):
             return f"#{number}: name a chat of the user that you read in this run"
-        chat = profiles.read(settings.load(), settings.hermes_home(), ref.removeprefix("chat:"))
-        said = [_flat(self.redact(text)) for role, at, text in chat.lines if role == "user" and at > note["sent_at"]] if chat else []
-        if len(words) < MIN_WORDS or not any(words in text for text in said):
+        if len(words) < MIN_WORDS or not any(words in text for text in self._said_since(ref, note["sent_at"])):
             return f"#{number}: the user did not write these words in that chat after the note"
-        store.record_verdict(number, seen["verdict"], f"seen in {ref}: {str(seen['words']).strip()[:200]}")
+        watch.react(store, settings.load(), number, seen["verdict"], f"seen in {ref}: {str(seen['words']).strip()[:200]}", time.time())
         return ""
 
-    # -- chat tool --------------------------------------------------------------
+    # -- chat tools --------------------------------------------------------------
 
     def reply(self, args: dict[str, Any], **_: Any) -> str:
-        store = self.store()
+        store, cfg, now = self.store(), settings.load(), time.time()
         number, verdict = args.get("number"), str(args.get("verdict") or "")
         if verdict not in VERDICTS:
             return json.dumps({"error": f"verdict must be one of {', '.join(VERDICTS)}"})
-        if not store.record_verdict(int(number or 0), verdict, str(args.get("reason") or "")):
+        try:
+            at = _when(args["until"], cfg) if verdict == "later" and args.get("until") else None
+        except ValueError:
+            return json.dumps({"error": "until must look like 2026-12-28T09:00"})
+        if at is not None and at <= now:
+            return json.dumps({"error": "until lies in the past"})
+        done = watch.react(store, cfg, int(number or 0), verdict, str(args.get("reason") or ""), now, at)
+        if done is None:
             return json.dumps({"error": f"there is no sent note #{number}"})
         note = store.one("SELECT id AS number, kind, text, why_now, source, topic FROM notes WHERE id=?", number)
-        return json.dumps({"recorded": verdict, "note": note}, ensure_ascii=False)
+        back = {"comes_back": brief.when(cfg, done["again_at"])} if done else {}
+        return json.dumps({"recorded": verdict, "note": note, **back}, ensure_ascii=False)
+
+    def watch(self, args: dict[str, Any], session_id: str = "", **_: Any) -> str:
+        try:
+            return json.dumps(self._watch(args or {}, session_id), ensure_ascii=False)
+        except ValueError as exc:
+            return json.dumps({"error": f"times must look like 2026-12-28T09:00: {exc}"})
+
+    def _watch(self, args: dict[str, Any], session_id: str) -> dict[str, Any]:
+        store, cfg, now = self.store(), settings.load(), time.time()
+        if not store.get("schedules"):
+            return {"error": "Afterthought is not set up, so nobody would look. The user has to send /afterthought setup first"}
+        watched = {t["id"]: t for t in store.open_threads() if watch.of(t)}
+        if number := args.get("stop"):
+            if number not in watched:
+                return {"error": f"there is no watch {number}", "watching": [_watched(cfg, t) for t in watched.values()]}
+            watch.drop(store, watched[number], "the user no longer wants it", now)
+            return {"stopped": watched[number]["title"]}
+        title, until = (self.redact(str(args.get(k) or "").strip()) for k in ("title", "until"))
+        if not title and not until:
+            return {"watching": [_watched(cfg, t) for t in watched.values()]}
+        if not title or not until:
+            return {"error": "title and until are both needed: what it is about, and what has to happen"}
+        first, last = (_when(args[k], cfg) if args.get(k) else None for k in ("first_look", "give_up"))
+        if last is not None and last <= now:
+            return {"error": "give_up lies in the past"}
+        source = str(args.get("source") or "").strip() or (f"chat:{session_id}" if session_id else "")
+        got = watch.start(
+            store, cfg, now, title=title, until=until, then=self.redact(str(args.get("then") or "")), source=source,
+            every=int(args.get("every_hours") or 0), by=last, check_at=first,
+        )
+        github_too = {"github_checked": "every half hour, for free"} if "state_now" in got else {}
+        paused = {"warning": "Afterthought is paused. It looks again after /afterthought on"} if gate.paused(store, now) else {}
+        return {
+            "watching": title, "number": got.pop("thread_id"), "next_look": brief.when(cfg, got.pop("next_look")),
+            "gives_up": brief.when(cfg, got.pop("gives_up")), **got, **github_too, **paused,
+            "note": "The user gets a message where Afterthought's notes go, outside quiet hours. Nothing else needs to be scheduled.",
+        }
 
     # -- hooks --------------------------------------------------------------
 
@@ -454,6 +564,8 @@ class Tools:
         cfg = settings.load()
         if tool_name in cfg.blocked_tools:
             return {"action": "block", "message": f"The user turned {tool_name} off. Go on without it."}
+        if tool_name in IN_CHATS_ONLY:
+            return {"action": "block", "message": f"{tool_name} belongs to chats with the user."}
         if tool_name.startswith(("afterthought_", "tool_")):
             return None
         if tool_name == "session_search" and tool_name not in cfg.extra_tools:
@@ -517,6 +629,7 @@ class Tools:
                 default_platforms=["cron"], check_fn=(lambda: settings.load().gmail) if schema is MAIL else None,
             )
         self.ctx.register_tool(name=REPLY["name"], toolset=CHAT_TOOLSET, schema=REPLY, handler=self.reply)
+        self.ctx.register_tool(name=WATCH["name"], toolset=CHAT_TOOLSET, schema=WATCH, handler=self.watch)
         self.ctx.register_auxiliary_task(
             check.TASK, display_name="Afterthought source check",
             description="Compares a proactive note with its source before it is sent.",
@@ -525,6 +638,12 @@ class Tools:
         self.ctx.register_hook("pre_tool_call", self.guard)
         self.ctx.register_hook("post_tool_call", self.observe)
         self.ctx.register_hook("transform_llm_output", self.silence)
+
+
+def _watched(cfg: settings.Settings, thread: dict[str, Any]) -> dict[str, Any]:
+    promise = watch.of(thread)
+    what = {"until": promise["until"]} if "until" in promise else {"put_off_note": promise["again"]}
+    return {"number": thread["id"], "title": thread["title"], **what, "next_look": brief.when(cfg, thread["check_at"])}
 
 
 def _flat(text: str) -> str:

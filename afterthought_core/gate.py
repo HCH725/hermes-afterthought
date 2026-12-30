@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +16,9 @@ from .store import Store
 RUN_TIMEOUT = 25 * 60
 NOTE_MIN = 20
 REPEAT_OVERLAP = 0.6
+SAME_IDEA = 3  # words two ideas have to share
 UNSUPPORTED = "the source does not back this up"
+BY_CODE = 0  # the run_id of a note no model wrote, see failures.py
 REVIEW_HOLD = 14 * 3600  # long enough for the first run of the morning to look at an evening chat
 
 
@@ -33,9 +36,13 @@ def paused(store: Store, now: float) -> bool:
 # -- when to think ----------------------------------------------------------
 
 
+def awake(store: Store, cfg: Settings, now: float) -> bool:
+    return not paused(store, now) and not cfg.is_quiet(now)
+
+
 def wake_reason(store: Store, home: Path, cfg: Settings, now: float) -> str | None:
     """Why a run is due now ("follow_up" or "idea"), or None. This is what keeps idle ticks free."""
-    if paused(store, now) or cfg.is_quiet(now):
+    if not awake(store, cfg, now):
         return None
     run = store.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
     if run and run["finished"] is None and now - run["started"] < RUN_TIMEOUT:
@@ -72,7 +79,7 @@ def _idea_due(cfg: Settings, tries: list[dict[str, Any]], now: float) -> bool:
 
 def mail_check_due(store: Store, cfg: Settings, now: float) -> bool:
     return bool(
-        cfg.gmail and not paused(store, now) and not cfg.is_quiet(now)
+        cfg.gmail and awake(store, cfg, now)
         and _passed(now, store.get("mail_checked", 0), cfg.mail_check_minutes)
     )
 
@@ -97,13 +104,36 @@ class Draft:
     source: str
     topic: str
     thread_id: int | None = None
+    asked: bool = False  # the user asked to be told this, see watch.py
+    again: bool = False  # and has read it before: they put the note off
+    despite: str = ""  # why an idea that was dropped before is worth it now
+
+
+def dropped_ideas(store: Store, cfg: Settings, now: float) -> list[dict[str, Any]]:
+    """What earlier idea runs thought of, with the reason it was dropped or chosen. Newest first."""
+    runs = store.rows("SELECT started, considered FROM runs WHERE mode='idea' AND started>? ORDER BY id DESC", now - cfg.repeat_days * 86400)
+    return [{"date": cfg.day(r["started"]), "idea": str(c)} for r in runs for c in json.loads(r["considered"])]
+
+
+def _dropped_before(store: Store, cfg: Settings, draft: Draft, now: float) -> str:
+    for old in dropped_ideas(store, cfg, now):
+        said = f"{draft.topic} {draft.text}"
+        # The idea stands before its reason, but nobody knows which dash or colon parts them. So every beginning is tried.
+        ends = [m.start() for m in re.finditer(r"\s[—–-]\s|:\s|$", old["idea"])]
+        names = [n for end in ends if len(words(n := old["idea"][:end]) & words(said)) >= SAME_IDEA]
+        if any(overlap(n, said) >= REPEAT_OVERLAP for n in names):
+            return (
+                f"an earlier run thought of this on {old['date']}: '{old['idea'][:300]}'. If that reason still holds, leave it. If not, "
+                "offer it again with despite: what has changed"
+            )
+    return ""
 
 
 def objection(store: Store, cfg: Settings, draft: Draft, evidence: set[str], now: float) -> str | None:
     """Why this note is held back, or None when it may be queued."""
     if draft.kind not in KINDS:
         return f"unknown kind, use one of {', '.join(KINDS)}"
-    if draft.kind not in cfg.note_kinds:
+    if draft.kind not in cfg.note_kinds and not draft.asked:
         return f"the user turned off notes of the kind {draft.kind}. Do not offer it as another kind"
     if not NOTE_MIN <= len(draft.text) <= cfg.note_length:
         return f"the text needs {NOTE_MIN} to {cfg.note_length} characters, this has {len(draft.text)}"
@@ -118,7 +148,11 @@ def objection(store: Store, cfg: Settings, draft: Draft, evidence: set[str], now
         )
     if slip := moments.wrong_weekday(draft.text, cfg.local(now).date()):
         return f"{slip}. Look up which of the two is right"
-    if draft.kind == "reminder" and (reason := _no_reminder(store, cfg, draft, now)):
+    if draft.kind == "reminder" and not draft.asked and (reason := _no_reminder(store, cfg, draft, now)):
+        return reason
+    if draft.asked:
+        return _said_already(store, cfg, draft, now)
+    if draft.kind == "idea" and len(draft.despite) < 10 and (reason := _dropped_before(store, cfg, draft, now)):
         return reason
     muted = store.get("muted", [])
     haystack = f"{draft.topic} {draft.text}".lower()
@@ -141,6 +175,13 @@ def objection(store: Store, cfg: Settings, draft: Draft, evidence: set[str], now
     return None
 
 
+def _said_already(store: Store, cfg: Settings, draft: Draft, now: float) -> str | None:
+    """What the user asked for passes the limits meant for uninvited notes. It is only not said twice."""
+    said = [] if draft.again else [n for n in store.notes(now - cfg.repeat_days * 86400) if n["asked"]]
+    twice = next((n for n in said if overlap(n["text"], draft.text) >= REPEAT_OVERLAP and n["thread_id"] == draft.thread_id), None)
+    return f"already said in note #{twice['id']}" if twice else None
+
+
 def _no_reminder(store: Store, cfg: Settings, draft: Draft, now: float) -> str:
     """A reminder has no news, so there is one per thread, and few in a day."""
     if store.one("SELECT id FROM threads WHERE id=? AND state='open'", draft.thread_id) is None:
@@ -159,7 +200,7 @@ def _no_reminder(store: Store, cfg: Settings, draft: Draft, now: float) -> str:
 def daily_limit(store: Store, cfg: Settings, now: float) -> int:
     """The user's limit, or one a day after a row of notes that nobody reacted to."""
     last = store.rows(
-        "SELECT verdict FROM notes WHERE state='sent' AND sent_at<? ORDER BY sent_at DESC LIMIT ?", now - 86400, cfg.ignored_notes
+        "SELECT verdict FROM notes WHERE state='sent' AND asked=0 AND sent_at<? ORDER BY sent_at DESC LIMIT ?", now - 86400, cfg.ignored_notes
     )
     ignored = cfg.ignored_notes > 0 and len(last) == cfg.ignored_notes and not any(n["verdict"] for n in last)
     return min(1, cfg.notes_per_day) if ignored else cfg.notes_per_day
@@ -168,25 +209,30 @@ def daily_limit(store: Store, cfg: Settings, now: float) -> int:
 def next_note(store: Store, cfg: Settings, now: float, last_active: float) -> dict[str, Any] | None:
     """The one note to send now, or None. Notes past their time are dropped on the way."""
     store.write("UPDATE notes SET state='expired' WHERE state='queued' AND expires_at IS NOT NULL AND expires_at<?", now)
-    if paused(store, now) or cfg.is_quiet(now):
+    if not awake(store, cfg, now):
         return None
     queued = store.rows("SELECT * FROM notes WHERE state='queued'")
     if not queued:
         return None
-    sent = store.rows("SELECT kind, sent_at FROM notes WHERE state='sent' ORDER BY sent_at DESC LIMIT 50")
-    today = [n["kind"] for n in sent if cfg.day(n["sent_at"]) == cfg.day(now)]
-    extra_ideas = max(0, min(today.count("idea"), cfg.ideas_per_day) - 1)  # they must not use up the room for the rest
-    if len(today) - extra_ideas >= daily_limit(store, cfg, now):
-        return None
-    if sent and not _passed(now, sent[0]["sent_at"], cfg.gap_minutes):
+    if asked := [n for n in queued if n["asked"]]:  # they wait for it, so it goes first and no limit applies
+        queued = asked
+    elif not _room(store, cfg, now):
         return None
     note = min(queued, key=lambda n: (KINDS.index(n["kind"]), n["created"]))
     if now - last_active < cfg.busy_minutes * 60:  # mid-conversation: the note can wait, but not all day
         return note if now - note["created"] >= cfg.busy_hold_hours * 3600 else None
     run = store.one("SELECT MAX(started) AS at FROM runs WHERE finished IS NOT NULL AND mode='follow_up'")
-    if note["created"] < last_active and (run["at"] or 0) < last_active and now - last_active < REVIEW_HOLD:
+    if note["run_id"] != BY_CODE and note["created"] < last_active and (run["at"] or 0) < last_active and now - last_active < REVIEW_HOLD:
         return None  # the user has talked since: the next run first checks whether the note still holds
     return note
+
+
+def _room(store: Store, cfg: Settings, now: float) -> bool:
+    """Whether the daily limit and the gap allow one more note."""
+    sent = store.rows("SELECT kind, asked, sent_at FROM notes WHERE state='sent' ORDER BY sent_at DESC LIMIT 50")
+    today = [n["kind"] for n in sent if cfg.day(n["sent_at"]) == cfg.day(now) and not n["asked"]]
+    extra_ideas = max(0, min(today.count("idea"), cfg.ideas_per_day) - 1)  # they must not use up the room for the rest
+    return len(today) - extra_ideas < daily_limit(store, cfg, now) and not (sent and not _passed(now, sent[0]["sent_at"], cfg.gap_minutes))
 
 
 def render(note: dict[str, Any], label: str) -> str:

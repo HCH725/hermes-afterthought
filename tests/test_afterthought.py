@@ -23,7 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from afterthought_core import JOB_SPEAK, JOB_THINK, VERSION, chats, check, commands, gate, github, google, hindsight, jobs, mail, moments, points, profiles, settings, ticks, tools  # noqa: E402
+from afterthought_core import JOB_SPEAK, JOB_THINK, VERSION, chats, check, commands, failures, gate, github, google, hindsight, jobs, mail, moments, points, profiles, settings, ticks, tools, watch  # noqa: E402
 from afterthought_core.commands import Commands  # noqa: E402
 from afterthought_core.hindsight import Hindsight  # noqa: E402
 from afterthought_core.settings import Settings  # noqa: E402
@@ -64,11 +64,25 @@ class Base(unittest.TestCase):
             ("afterthought_core.settings.configured", lambda: None),  # never the settings of the machine the tests run on
             ("afterthought_core.hindsight._secrets_of", lambda home: {}),
             ("afterthought_core.hindsight._secret", lambda name: ""),  # never the keys of the machine the tests run on
+            ("afterthought_core.github._run", self.gh),  # nor its GitHub
+            ("afterthought_core.github.installed", lambda: True),
             ("afterthought_core.google.find", lambda home: str(p) if (p := home / "gwscli").exists() else ""),  # nor its account
         ):
             patcher = mock.patch(target, stand_in)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    pulls: list | None = None  # the user's open pull requests
+    items: dict | None = None  # what gh says about one ref, by number or repository name
+
+    def gh(self, args, config_dir=""):
+        flags = dict(a.split("=", 1) for a in args if "=" in a)
+        if "viewer" in flags.get("query", ""):
+            return json.dumps({"data": {"viewer": {"pullRequests": {"nodes": self.pulls or []}}}})
+        found = (self.items or {}).get(flags.get("number") or flags.get("name"))
+        if found is None:
+            raise RuntimeError("Could not resolve to a Repository")
+        return json.dumps({"data": {"repository": {"issueOrPullRequest": found, "latestRelease": found}}})
 
     def queue(self, text="The certificate of example.org runs out on Friday.", at=NOON - HOUR, **over) -> int:
         row = {"kind": "heads_up", "source": "memory", "topic": "certificate", "state": "queued", "expires_at": None,
@@ -1459,13 +1473,15 @@ class CronTest(Base):
         (config / "scripts").mkdir(parents=True)
         (self.home / "scripts").symlink_to(config / "scripts", target_is_directory=True)
         state_db(self.home / "state.db", [("a", "local", "user", "hi", time.time() - 2 * HOUR)])
-        (settings.data_dir(self.home) / "settings.json").write_text('{"quiet_start": "00:00", "quiet_end": "00:00"}')
         Commands(self.ctx).run(["setup", "telegram:1"])
+        awake = '{"quiet_end": "00:00", "quiet_start": "00:00"}'  # this one runs on the real clock
+        (settings.data_dir(self.home) / "settings.json").write_text(awake)
         self.store.set("force", "follow_up")
         self.assertEqual(json.loads(self.run_script(JOB_THINK)), {"wakeAgent": True})
         self.assertEqual((self.store.get("force"), self.store.get("next_mode")), (None, "follow_up"))
         self.queue(source="chat:a", at=time.time() - 60)
         self.assertIn("runs out on Friday", self.run_script(JOB_SPEAK))
+        self.assertEqual((settings.data_dir(self.home) / "settings.json").read_text(), awake, "another home's settings stay out")
         self.assertFalse((config / "plugin-data").exists(), "nothing is written next to the target of the link")
 
     def test_now_says_when_no_run_began(self):
@@ -1484,6 +1500,326 @@ class CronTest(Base):
         self.assertIn("has not begun", commands.run([]))
         self.assertIn("/afterthought why", now(self.home))
         self.assertNotIn("has not begun", commands.run([]))
+
+
+def pull(state="OPEN", checks="SUCCESS", comments=0, number=4, failed=(), draft=False):
+    nodes = [{"name": n, "conclusion": "FAILURE"} for n in failed] + [{"name": "lint", "conclusion": "SUCCESS"}]
+    rollup = {"state": checks, "contexts": {"nodes": nodes}} if checks else None
+    return {"state": state, "isDraft": draft, "reviewDecision": None, "comments": {"totalCount": comments}, "reviews": {"totalCount": 0},
+            "number": number, "title": "Add a proxy", "repository": {"nameWithOwner": "me/app"},
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}}
+
+
+class WatchTest(RunBase):
+    """The user asks to be told. RunBase brings a finished chat "a" and a model that finds nothing wrong."""
+
+    def setUp(self):
+        super().setUp()
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.store.set("schedules", ["x", "y"])
+        self.store.mark_seen({"a": 1})
+        self.items = {"4": pull()}
+
+    def ask(self, **args):
+        return json.loads(self.tools.watch(args, session_id="a"))
+
+    def promise(self, **over):
+        return self.ask(**{"title": "Proxy pull request", "until": "it is merged", "then": "say what to update", "source": "me/app#4", **over})
+
+    def thread(self, number=1):
+        return self.store.one("SELECT * FROM threads WHERE id=?", number)
+
+    def tell(self, **over):
+        return self.offer(**{"kind": "follow_up", "text": "Your pull request for the proxy was merged.", "topic": "proxy",
+                             "why_now": "asked for it", "thread_id": 1, "asked_for": True, **over})
+
+    def test_what_a_source_names(self):
+        refs = {"me/app#4": "me/app#4", "github:me/app": "me/app", "https://github.com/me/app/pull/4#issuecomment-1": "me/app#4",
+                "https://github.com/me/app/issues/4": "me/app#4", "https://github.com/me/app/": "me/app",
+                "https://github.com/me/app/releases": "me/app", "https://github.com/me/app/commit/abc": "", "chat:a": "", "https://example.org/a/b": ""}
+        self.assertEqual({s: watch.github_ref(s) for s in refs}, refs)
+
+    def test_it_is_kept_until_the_user_was_told(self):
+        got = self.promise()
+        self.assertEqual((got["number"], got["state_now"]), (1, "open, checks passed, 0 comments, 0 reviews"))
+        now = time.time()
+        watch.poll(self.store, UTC, now)
+        self.assertEqual(self.store.due_threads(now), [], "nothing has changed")
+        self.items = {"4": pull(checks="PENDING", comments=1)}
+        watch.poll(self.store, UTC, now)
+        self.assertEqual(self.store.due_threads(now), [], "checks still run")
+        self.items = {"4": pull(state="MERGED")}
+        watch.poll(self.store, UTC, now)
+        begun = self.call("begin")
+        self.assertIn("the user asked to be told", begun["instructions"])
+        asked = begun["due_threads"][0]["asked_for"]
+        self.assertEqual((asked["until"], asked["changed"]), ("it is merged", "open, checks passed, 0 comments, 0 reviews -> merged, 0 comments, 0 reviews"))
+        self.assertIn("stays open until you do", self.call("thread", thread_id=1, close="merged", source="github:me/app#4")["error"])
+        self.tools.add_evidence({"github:me/app#4": "state: MERGED"})
+        self.assertTrue(self.tell(asked_for=False, source="github:me/app#4", text="Somebody has commented on the proxy.")["queued"])
+        self.assertEqual(self.thread()["state"], "open", "other news does not keep the promise")
+        self.assertTrue(self.tell(source="github:me/app#4")["queued"])
+        self.assertEqual((self.thread()["state"], self.thread()["outcome"]), ("closed", "told the user in #2"))
+
+    def test_a_note_taken_back_leaves_the_promise(self):
+        self.promise()
+        self.call("begin")
+        self.tools.add_evidence({"github:me/app#4": "state: MERGED"})
+        self.assertTrue(self.tell(source="github:me/app#4")["queued"])
+        self.finish(withdraw=[1])
+        self.assertEqual((self.thread()["state"], watch.of(self.thread())["until"]), ("open", "it is merged"))
+
+    def test_comments_alone_wake_only_now_and_then(self):
+        self.promise()
+        now = time.time()
+        self.items = {"4": pull(comments=2)}
+        watch.poll(self.store, UTC, now + HOUR)
+        self.assertEqual(self.store.due_threads(now + HOUR), [])
+        watch.poll(self.store, UTC, now + 4 * HOUR)
+        self.assertEqual(len(self.store.due_threads(now + 4 * HOUR)), 1)
+
+    def test_a_ref_that_cannot_be_read_stops_nothing(self):
+        self.assertIn("Could not resolve", self.promise(source="me/gone#9", title="Something else")["github_trouble"])
+        self.promise()
+        self.items = {"4": pull(state="CLOSED")}
+        watch.poll(self.store, UTC, time.time())
+        self.assertEqual([t["id"] for t in self.store.due_threads(time.time())], [2])
+
+    def test_without_github_a_run_looks_once_a_day_and_gives_up(self):
+        self.promise(source="https://shop.example/x", until="it is in stock")
+        now = time.time()
+        self.assertAlmostEqual(self.thread()["check_at"], now + 24 * HOUR, delta=5)
+        self.assertAlmostEqual(watch.next_look({"by": now + HOUR}, UTC, now), now + HOUR, msg="the last look is on the last day")
+        far = now + 90 * 86400
+        self.assertAlmostEqual(watch.next_look({"by": far, "every": 6}, UTC, now), now + 6 * HOUR)
+        self.assertAlmostEqual(watch.next_look({"by": far, "every": 1, "state": "open"}, UTC, now), now + 7 * 86400, msg="the script looks for free")
+        self.store.write("UPDATE threads SET check_at=1")
+        self.call("begin")
+        far = datetime.fromtimestamp(now + 9 * 86400).strftime("%Y-%m-%dT%H:%M")
+        self.call("thread", thread_id=1, check_at=far)
+        self.assertAlmostEqual(self.thread()["check_at"], now + 24 * HOUR, delta=5, msg="a run cannot put it off for long")
+        watch.looked(self.store, UTC, self.thread(), now + 34 * 86400)
+        self.assertEqual(self.thread()["state"], "closed")
+
+    def test_only_the_user_can_let_it_go(self):
+        self.promise()
+        self.store.write("UPDATE threads SET check_at=1")
+        self.call("begin")
+        self.call("chats", chat="chat:a")
+        self.assertIn("error", self.call("thread", thread_id=1, close="no longer needed", source="chat:a"), "written before they asked")
+        with sqlite3.connect(self.home / "state.db") as db:
+            db.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES ('a','user','forget the pull request',?)", (time.time() + 5,))
+        self.assertEqual(self.call("thread", thread_id=1, close="no longer needed", source="chat:a")["state"], "closed")
+
+    def test_the_list_and_the_end(self):
+        self.promise()
+        self.assertEqual(self.ask()["watching"][0]["until"], "it is merged")
+        self.assertIn("both needed", self.ask(title="x")["error"])
+        self.assertIn("lies in the past", self.promise(give_up="2020-01-01T10:00")["error"])
+        self.assertIn("times must look like", self.promise(give_up="soon")["error"])
+        self.assertEqual(self.ask(stop=1), {"stopped": "Proxy pull request"})
+        self.assertEqual(self.ask(), {"watching": []})
+        self.assertIn("there is no watch 1", self.ask(stop=1)["error"])
+        self.store.set("schedules", None)
+        self.assertIn("not set up", self.promise()["error"])
+
+    def test_a_run_makes_no_promises(self):
+        for name in ("afterthought_watch", "afterthought_reply"):
+            self.assertEqual(self.tools.guard(tool_name=name)["action"], "block")
+
+    def test_what_was_asked_for_passes_the_limits(self):
+        cfg = Settings(timezone="UTC", notes_per_day=1, note_kinds=["idea"])
+        roomy = Settings(timezone="UTC", notes_per_day=9, gap_minutes=0)
+        self.queue(state="sent", sent_at=NOON - 60)
+        self.queue("More pressing, but nobody asked for it", kind="heads_up", at=NOON - 600)
+        number = self.queue("Merged.", kind="follow_up", at=NOON - 30)
+        self.assertIsNone(gate.next_note(self.store, cfg, NOON, 0))
+        self.store.write("UPDATE notes SET asked=1 WHERE id=?", number)
+        self.assertEqual([gate.next_note(self.store, c, NOON, 0)["id"] for c in (cfg, roomy)], [number, number])
+        self.assertIsNone(gate.next_note(self.store, cfg, NOON + 11 * HOUR, 0), "but not at night")
+        draft = gate.Draft("follow_up", "Your pull request was merged today.", "asked for it", "memory", "proxy", 1, asked=True)
+        self.store.set("muted", ["proxy"])
+        self.assertIsNone(gate.objection(self.store, cfg, draft, {"memory"}, NOON))
+        self.assertIn("not read in this run", gate.objection(self.store, cfg, draft, set(), NOON))
+
+
+class LaterTest(RunBase):
+    def setUp(self):
+        super().setUp()
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.store.mark_seen({"a": 1})
+        self.text = "The mockups for the display wait for your choice since Monday."
+        self.queue(self.text, kind="reminder", topic="display", source="chat:a", state="sent", sent_at=time.time() - HOUR, at=time.time() - HOUR)
+
+    def say(self, verdict, **args):
+        return json.loads(self.tools.reply({"number": 1, "verdict": verdict, **args}))
+
+    def due(self):
+        self.store.write("UPDATE threads SET check_at=1")
+        return self.call("begin")["due_threads"]
+
+    def test_it_comes_back(self):
+        self.assertIn("comes_back", self.say("later"))
+        thread = self.store.open_threads()[0]
+        self.assertAlmostEqual(thread["check_at"], time.time() + 3 * 86400, delta=5)
+        self.assertIn(self.text, self.due()[0]["asked_for"]["again"])
+        self.assertTrue(self.offer(kind="reminder", text=self.text, topic="display", thread_id=thread["id"])["queued"], "the same words again")
+        self.assertEqual(self.store.open_threads(), [])
+
+    def test_or_not_when_it_is_settled(self):
+        self.say("later")
+        self.due()
+        self.assertIn("shows it is settled", self.call("thread", thread_id=1, close="done", source="memory")["error"])
+        self.call("chats", chat="chat:a")
+        self.assertEqual(self.call("thread", thread_id=1, close="done", source="chat:a")["state"], "closed")
+
+    def test_a_thread_that_was_there_goes_on(self):
+        self.store.write("INSERT INTO threads (title, source, created, updated) VALUES ('Display', 'chat:a', 1, 1)")
+        self.store.write("UPDATE notes SET thread_id=1")
+        self.say("later", until="2030-01-01T09:00")
+        self.assertEqual([t["title"] for t in self.store.open_threads()], ["Display"])
+        self.due()
+        self.assertTrue(self.offer(kind="reminder", text=self.text, topic="display", thread_id=1)["queued"])
+        self.assertEqual((len(self.store.open_threads()), watch.of(self.store.open_threads()[0])), (1, {}))
+
+    def test_another_answer_ends_it(self):
+        self.say("later")
+        self.say("used")
+        self.assertEqual(self.store.open_threads(), [])
+        self.assertIn("in the past", self.say("later", until="2020-01-01T09:00")["error"])
+        self.assertIn("must look like", self.say("later", until="Friday")["error"])
+
+    def test_the_command(self):
+        run = Commands(self.ctx).run
+        self.assertRegex(run(["1", "later", "2d"]), r"Noted: #1 later. It comes back \d\d")
+        self.assertIn("you put off #1", run(["threads"]))
+        self.assertIn("Later when?", run(["1", "later", "soonish"]))
+        self.assertIn("no sent note", run(["7", "later"]))
+        self.assertEqual(run(["drop", "1"]), "Dropped: display")
+        self.assertIn("Which one?", run(["drop", "1"]))
+
+
+class FailureTest(Base):
+    BROKE = "RuntimeError: HTTP 400: You have insufficient credits, request 8841"
+
+    def jobs(self, *jobs):
+        at = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()  # noqa: E731
+        (self.home / "cron").mkdir(exist_ok=True)
+        (self.home / "cron" / "jobs.json").write_text(json.dumps({"jobs": [
+            {"id": name[:6], "name": name, "schedule_display": "15 4 * * *", "last_run_at": at(ran), "last_status": "error" if error else "ok",
+             "last_error": error} for name, ran, error in jobs]}))
+
+    def look(self, now=NOON, **over):
+        failures.check(self.store, self.home, Settings(timezone="UTC", **over), now)
+        return [p["text"] for p in self.store.open_points()]
+
+    def test_what_was_broken_at_the_start_stays_out(self):
+        self.jobs(("Old report", NOON - 9 * HOUR, self.BROKE))
+        self.pulls = [pull(checks="FAILURE", failed=["test"])]
+        self.assertEqual(self.look() + self.look(NOON + 2 * HOUR), [])
+
+    def test_a_job_that_stays_broken_becomes_a_point(self):
+        self.look()
+        self.jobs(("Morning news", NOON - 600, self.BROKE), (JOB_THINK, NOON, None), (JOB_SPEAK, NOON - 9 * HOUR, "its own trouble"))
+        self.assertEqual(self.look(), [], "it may mend itself")
+        [text] = self.look(NOON + HOUR)
+        self.assertIn('The cron job "Morning news" (15 4 * * *) failed, last on 2026-12-22', text)
+        self.assertEqual(gate.wake_reason(self.store, self.home, UTC, NOON + HOUR), "follow_up")
+        self.jobs(("Morning news", NOON + HOUR, self.BROKE.replace("8841", "9999")))
+        self.assertEqual(len(self.look(NOON + 2 * HOUR)), 1, "the same error again")
+        self.jobs(("Morning news", NOON + 2 * HOUR, None))
+        self.assertEqual(self.look(NOON + 3 * HOUR), [])
+        self.assertEqual(self.store.one("SELECT reason FROM points")["reason"], "it works again")
+
+    def test_a_result_that_did_not_arrive(self):
+        self.look()
+        self.jobs(("Morning news", NOON - 2 * HOUR, None))
+        path = self.home / "cron" / "jobs.json"
+        path.write_text(path.read_text().replace('"last_status": "ok"', '"last_status": "delivery_failed", "last_delivery_error": "no such chat"'))
+        self.assertIn("did not reach the user, last on 2026-12-22 10:00: no such chat", self.look()[0])
+
+    def test_red_checks_of_the_user(self):
+        self.look()
+        self.pulls = [pull(checks="FAILURE", failed=["test"]), pull(checks="FAILURE", failed=["test"], number=5, draft=True), pull(checks="PENDING", number=6)]
+        self.assertEqual(self.look(), [])
+        with mock.patch("afterthought_core.github._run", side_effect=RuntimeError("offline")):
+            self.assertEqual(self.look(NOON + HOUR), [])
+        self.assertEqual(self.store.get("github_error"), "offline")
+        self.assertEqual(self.look(NOON + HOUR), ['The user\'s pull request me/app#4 "Add a proxy" has failed checks: test'])
+        self.assertEqual(self.look(NOON + 2 * HOUR, failed_pulls=False), [], "turned off since")
+
+    def test_code_speaks_when_no_run_can(self):
+        """An empty account takes the runs down with the job. For 19 hours nobody said a word."""
+        self.look()
+        state_db(self.home / "state.db", [("a", "local", "user", "hi", NOON - 90 * 60)])
+        broken = [("Morning news", NOON - 8 * HOUR, self.BROKE), ("Evening news", NOON - 7 * HOUR, self.BROKE.replace("8841", "1"))]
+        self.jobs(*broken)
+        self.assertEqual(len(self.look()), 2)
+        self.jobs(*broken, (JOB_THINK, NOON + 60, self.BROKE))
+        self.assertEqual(self.look(NOON + 1800), [])
+        note = gate.next_note(self.store, UTC, NOON + 2 * HOUR, NOON + HOUR)
+        self.assertIsNotNone(note, "a chat since then does not hold it, there is no run that could look at it again")
+        self.assertEqual(gate.render(note, ticks.label(note["source"], UTC, self.home)),
+                         f"💭 ❌ Morning news, Evening news\n{self.BROKE}\n\n#1 · ⏱️ Morning news")
+        self.jobs(*broken, ("Third", NOON, self.BROKE), (JOB_THINK, NOON + 3 * HOUR, self.BROKE))
+        self.look(NOON + 2 * HOUR)
+        self.look(NOON + 4 * HOUR)
+        self.assertEqual((len(self.store.notes(0)), self.store.open_points()), (1, []), "the same error is said once a day")
+
+    def test_trouble_while_looking_around_stops_nothing(self):
+        (settings.data_dir(self.home) / "settings.json").write_text('{"timezone": "UTC"}')
+        state_db(self.home / "state.db", [])
+        with mock.patch("afterthought_core.failures.check", side_effect=KeyError("x")), mock.patch("time.time", lambda: NOON), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            ticks.think(self.home)
+        self.assertEqual(json.loads(out.getvalue()), {"wakeAgent": False})
+        self.assertIn("KeyError", (settings.data_dir(self.home) / "errors.log").read_text())
+
+
+class FailureRunTest(RunBase):
+    def test_a_failure_is_not_settled_by_itself(self):
+        self.store.mark_seen({"a": 1})
+        self.store.add_point("cron:abc", "The cron job \"News\" failed: no credits", time.time())
+        got = self.call("begin")
+        self.assertIn("the cause and the way out", got["instructions"])
+        number = next(p["point"] for p in got["open_points"] if p["ref"] == "cron:abc")
+        left = self.finish(points=[{"point": number, "outcome": "settled", "source": "cron:abc"}, *[
+            {"point": p["point"], "outcome": "dropped", "reason": "of no use here"} for p in got["open_points"] if p["point"] != number]])
+        self.assertEqual(len(left["left_out"]), 1)
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.assertTrue(self.offer(source="cron:abc", text="No news today, the account of your model is empty.")["queued"])
+        self.assertIn("no credits", self.asked[0])
+
+
+class DroppedIdeaTest(Base):
+    def test_an_idea_that_was_dropped_needs_a_reason(self):
+        run = self.store.start_run("idea", {}, NOON - 2 * 86400)
+        self.store.finish_run(run, "", ["Tunnel: wildcard route *.example.org to one proxy instead of a route per service: dropped, was offered before",
+                                        "Chosen: a backup of the photos"], NOON - 2 * 86400)
+        idea = lambda **over: gate.objection(self.store, UTC, gate.Draft(**{  # noqa: E731
+            "kind": "idea", "text": "One wildcard route in your tunnel would save the route per service, everything goes to one proxy.",
+            "why_now": "did it by hand again", "source": "memory", "topic": "tunnel", **over}), {"memory"}, NOON)
+        self.assertIn("thought of this on 2026-12-20", idea())
+        self.assertIsNone(idea(despite="there are twice as many services now"))
+        self.assertIsNone(idea(text="Your photos could be sorted by place, there is a new tool for that.", topic="photos"))
+        self.assertIsNone(idea(kind="follow_up"))
+
+
+class DullSenderTest(GoogleBase):
+    def test_a_sender_no_run_opens_stops_waking(self):
+        waiting = lambda: (mail.check(self.store, self.cfg, NOON), self.store.get("mail_waiting"))[1]  # noqa: E731
+        self.assertEqual(waiting(), 1)
+        mails = [m for m in mail.look(self.store, self.cfg)[0] if not m.bulk]
+        for ref in ("mail:1", "mail:2", "mail:2"):
+            mail.shown(self.store, [dataclasses.replace(mails[0], ref=ref)])
+        self.assertEqual(waiting(), 1, "the same mail twice counts once")
+        mail.shown(self.store, mails)
+        self.assertEqual(waiting(), 0)
+        self.cfg.mail_ignore_after = 0
+        self.assertEqual(waiting(), 1)
+        self.cfg.mail_ignore_after = 3
+        mail.mattered(self.store, mails[0].label())
+        self.assertEqual(waiting(), 1, "one of them was opened")
 
 
 class GithubTest(unittest.TestCase):

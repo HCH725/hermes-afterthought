@@ -122,6 +122,34 @@ def look(store: Store, cfg: Settings) -> tuple[list[Mail], dict[str, int]]:
 
 
 def check(store: Store, cfg: Settings, now: float) -> None:
-    """Count the new mails that are worth waking the model for. Newsletters are not."""
+    """Count the new mails that are worth waking the model for. Newsletters and senders no run ever cared for are not."""
     store.set("mail_checked", now)
-    store.set("mail_waiting", len([m for m in look(store, cfg)[0] if not m.bulk]))
+    store.set("mail_waiting", len([m for m in look(store, cfg)[0] if not m.bulk and not _dull(store, cfg, m)]))
+
+
+# -- senders no run cares for ---------------------------------------------------
+
+
+def _address(text: str) -> str:
+    found = re.findall(r"[^\s<>\"]+@[^\s<>\"]+", text)
+    return found[-1].lower() if found else ""
+
+
+def _dull(store: Store, cfg: Settings, m: Mail) -> bool:
+    return 0 < cfg.mail_ignore_after <= len(store.get("mail_unopened", {}).get(_address(m.sender), []))
+
+
+def shown(store: Store, mails: list[Mail]) -> None:
+    """A run saw these subjects. Until it opens one, they speak against their sender."""
+    unopened = store.get("mail_unopened", {})
+    for m in mails:
+        if address := _address(m.sender):
+            unopened[address] = sorted({*unopened.pop(address, []), m.ref})[-50:]
+    store.set("mail_unopened", dict(list(unopened.items())[-500:]))
+
+
+def mattered(store: Store, label: str) -> None:
+    """A run opened a mail of this sender or wrote about one."""
+    unopened = store.get("mail_unopened", {})
+    if unopened.pop(_address(label.partition(" · ")[0]), None):
+        store.set("mail_unopened", unopened)
