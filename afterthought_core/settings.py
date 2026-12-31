@@ -29,7 +29,7 @@ def data_dir(home: Path | None = None) -> Path:
     return path
 
 
-KINDS = ("heads_up", "answer", "prepared", "follow_up", "reminder", "idea")  # also the order in which they are sent
+KINDS = ("heads_up", "answer", "prepared", "follow_up", "reminder", "idea", "inward")  # also the order in which they are sent
 CATEGORIES = ("promotions", "social", "forums", "updates")  # Gmail's own sorting
 # What a level sets. A value the user set themselves always wins.
 LEVELS: dict[str, dict[str, Any]] = {
@@ -101,6 +101,10 @@ class Settings:
     ideas_per_day: int = _number(1, 0, 10)
     idea_gap_minutes: int = _number(120, 0, 1440)
     idea_angles: list[str] = _names()
+    # inward review: off until asked for, because it reads chats even the follow-up run has not seen
+    inward_hour: int = _number(-1, -1, 23)
+    inward_days: int = _number(1, 1, 14)
+    inward_weekdays: bool = True
     # look ahead
     look_ahead: bool = True
     look_ahead_days: int = _number(3, 1, 14)

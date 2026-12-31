@@ -56,6 +56,15 @@ This run looks for one idea.
 WATCH = """
 
 A due thread with asked_for is something the user asked to be told, so the rule against notes does not apply to it. until says what has to happen, changed what code saw move on GitHub. Look whether it has happened. If it has, do what then asks for as far as reading allows, and write the note with thread_id and asked_for: true, which ends the watch. If look_by has passed, tell them the same way that it has not happened and that you stop looking. If it has not happened yet, set a new check_at and stay silent. An asked_for with again is a note they put off until now: look how it stands, then say it again, shorter, or close the thread with the source that shows it is settled."""
+INWARD = RULES + """
+
+This run looks inward: how the user and their assistants have worked together lately. The shape below replaces the general note shape.
+1. Read recent_chats and coverage. recent_chats holds the conversations the user took part in in the window given, newest first. coverage says, for every profile this plugin is set to read, how many of its chats are here and which could not be read. Say so when a profile could not be read; do not guess what is in it. Use afterthought_chats only when these chats are not enough.
+2. Look for friction, not for a summary: an instruction the user had to give more than once; a correction, where they say the assistant got something wrong or had not checked; work they asked for that was left unfinished; a check or errand done over and over one at a time that one step could settle; an answer that contradicts itself. Only what the messages show counts.
+3. Every finding names its chat and quotes the user's or the assistant's words exactly. Pass each quote, with its chat ref, in quotes. Write nothing you cannot quote.
+4. Write one note, kind "inward", only when the friction is worth an interruption. Open with one short line on what was reviewed: how many chats, from which profiles, and any profile that could not be read. Then the sticking points, each with the date of its chat. Then the proposals under a short heading: for each, one of a skill, a schedule, a setting or a dedicated assistant, the sticking point it answers, and what it would save. Say that the user chooses before anything is done; you cannot change anything, you can only offer it. Keep within limits.note_characters. Pass the chat of the main finding as source, and every finding's words as quotes.
+5. If nothing passes, write nothing.
+6. Finish with afterthought_done, and in considered say what you looked at, what you left out and why."""
 FAILURES = """
 
 Open points whose ref starts with cron: or github: are failures that code found: a scheduled job of the user, or the checks of their pull request. The user may have seen the bare error, so what counts is the cause and the way out. For a pull request afterthought_github shows the end of the failed log. For a job you have the error text, web_search, and the chats and memory about it. Write a note when something the user relies on is missing, or when it will fail again until they act: what is missing, why, and what you would do on their yes. Name a service, an account or a file only if the error, a log, a chat or memory names it. An error like "insufficient credits" does not say whose, so say that much and no more. Several points with one cause are one note, and in afterthought_done you name its number for each of them. The user knows nothing of point numbers, so keep them out of the text. Drop what will mend itself, and what the user is already working on."""
@@ -142,6 +151,8 @@ def begin(
     today = when(cfg, now)
     if mode == "idea":
         return _idea(store, home, cfg, memories, now, today, redact, execution)
+    if mode == "inward":
+        return _inward(store, home, cfg, now, today, redact, execution)
 
     finished = profiles.finished(cfg, home, store.seen(), now)
     due = store.due_threads(now)
@@ -259,6 +270,31 @@ def _idea(
         "open_threads": [t["title"] for t in store.open_threads()][:20],
         "past_ideas": _past(cfg, past),
         "dropped_ideas": [f"{d['date']}: {d['idea'][:220]}" for d in gate.dropped_ideas(store, cfg, now)[:MAX_DROPPED]],
+        "muted": store.get("muted", []),
+    }
+
+
+def _inward(
+    store: Store, home: Path, cfg: Settings, now: float, today: str, redact: Callable[[str], str], execution: str,
+) -> dict[str, Any]:
+    """What an inward run reads: the chats of the window, with what could be read of every profile."""
+    since = now - cfg.inward_days * 86400
+    found, coverage = profiles.recent(cfg, home, since, now)
+    run_id = store.start_run("inward", {}, now, execution)
+    store.add_evidence(run_id, {f"chat:{c.session_id}": redact(c.excerpt(cfg.chat_chars)) for c in found})
+    return {
+        "instructions": _task(cfg, home, INWARD),
+        "now": today,
+        "limits": _limits(cfg),
+        "window": {"since": when(cfg, since), "until": when(cfg, now)},
+        "recent_chats": [
+            _of(c.profile) | {"ref": f"chat:{c.session_id}", "title": c.title, "last_message": when(cfg, c.last_at),
+             "excerpt": redact(c.excerpt(cfg.chat_chars))}
+            for c in found
+        ],
+        "coverage": coverage,
+        "open_threads": [t["title"] for t in store.open_threads()][:20],
+        "past_reviews": _past(cfg, [n for n in store.notes(now - cfg.repeat_days * 86400, ("sent",)) if n["kind"] == "inward"]),
         "muted": store.get("muted", []),
     }
 

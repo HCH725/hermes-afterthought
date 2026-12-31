@@ -90,6 +90,53 @@ def finished(cfg: Settings, home: Path, seen: dict[str, int], now: float, limit:
     return found[: limit or cfg.chats_per_run]
 
 
+def spoken(cfg: Settings, home: Path, since: float) -> bool:
+    """Whether the user wrote in any profile since then. One that cannot be read does not stop the answer."""
+    for p in [Profile("", home), *others(cfg, home)]:
+        db = p.home / "state.db"
+        if not db.is_file():
+            continue
+        try:
+            if chats.spoken(db, cfg.skip_sources, since):
+                return True
+        except Exception:  # noqa: S112 - a profile that cannot be read has no word for this
+            continue
+    return False
+
+
+def recent(cfg: Settings, home: Path, since: float, now: float) -> tuple[list[chats.Chat], list[dict[str, Any]]]:
+    """Chats the user took part in since then, newest first, and what was read of every profile.
+
+    coverage names each profile this plugin is set to read: how many of its chats are in the list, and why none
+    could be read. A missing profile is said out loud instead of passing for an empty one.
+    """
+    found: list[chats.Chat] = []
+    coverage: list[dict[str, Any]] = []
+    for p in [Profile("", home), *others(cfg, home)]:
+        entry: dict[str, Any] = {"profile": p.name or own_name(home)}
+        db = p.home / "state.db"
+        if not db.is_file():
+            coverage.append(entry | {"status": "no chats yet"})
+            continue
+        try:
+            got = chats.recent(db, cfg.skip_sources, since, now)
+        except Exception as exc:  # a profile that cannot be read gets its own line
+            coverage.append(entry | {"status": f"could not be read: {type(exc).__name__}"})
+            continue
+        found += [replace(c, session_id=p.key(c.session_id), profile=p.name) for c in got]
+        coverage.append(entry | {"chats": len(got)})
+    found.sort(key=lambda c: -c.last_at)
+    kept = found[: cfg.chats_per_run]
+    for entry in coverage:
+        if "chats" in entry:
+            shown = sum(1 for c in kept if (c.profile or own_name(home)) == entry["profile"])
+            if entry["chats"] > shown:
+                entry["left_out"] = entry["chats"] - shown
+            entry["chats"] = shown
+    coverage += [{"profile": name, "status": "no such profile"} for name in missing(cfg, home)]
+    return kept, coverage
+
+
 def search(cfg: Settings, home: Path, query: str, *, newest: bool, by_user: bool) -> list[dict[str, Any]]:
     """The best matches of each profile in turn: their ranks cannot be compared."""
     def ask(p: Profile) -> list[dict[str, Any]]:

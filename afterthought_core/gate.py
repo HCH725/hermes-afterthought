@@ -60,6 +60,8 @@ def wake_reason(store: Store, home: Path, cfg: Settings, now: float) -> str | No
         return "follow_up"
     if profiles.finished(cfg, home, store.seen(), now, limit=1):
         return "follow_up"
+    if inward_due(store, home, cfg, now):
+        return "inward"
     return "idea" if _idea_due(cfg, [r for r in today if r["mode"] == "idea"], now) else None
 
 
@@ -75,6 +77,19 @@ def _idea_due(cfg: Settings, tries: list[dict[str, Any]], now: float) -> bool:
         "idea" in cfg.note_kinds and 0 <= cfg.idea_hour <= cfg.local(now).hour and len(done) < cfg.ideas_per_day and len(tries) <= cfg.ideas_per_day
         and all(_passed(now, r["started"], cfg.idea_gap_minutes) for r in done)
     )
+
+
+def inward_due(store: Store, home: Path, cfg: Settings, now: float) -> bool:
+    """Whether today's inward review is due: once a day, on weekday mornings by default, only after something was said."""
+    local = cfg.local(now)
+    if cfg.inward_hour < 0 or local.hour < cfg.inward_hour or (cfg.inward_weekdays and local.weekday() >= 5):
+        return False
+    if "inward" not in cfg.note_kinds:
+        return False
+    runs = store.rows("SELECT finished FROM runs WHERE mode='inward' AND started>=?", cfg.midnight(now))
+    if any(r["finished"] is not None for r in runs) or len(runs) > 1:
+        return False
+    return profiles.spoken(cfg, home, now - cfg.inward_days * 86400)
 
 
 def mail_check_due(store: Store, cfg: Settings, now: float) -> bool:

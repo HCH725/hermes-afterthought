@@ -29,6 +29,7 @@ All numbers on this page are defaults. Each of them is a [setting](settings.md),
 | **Thread** | one thing that keeps moving after a chat has ended: a promise, a postponed decision, a pull request, a date |
 | **Note** | a message to you. It is offered by a run, checked, and sent later |
 | **Source** | what a note is based on: a chat, a page, a mail, an issue, your memory. It stands below every note |
+| **Inward review** | a run that looks at how you and your assistants worked together, and offers what could make it smoother. It changes nothing |
 
 ## 1. A script checks whether there is anything to do
 
@@ -38,13 +39,14 @@ It runs at :07 and :37 and costs nothing. It wakes the model for one of these re
 2. it is the first check of the day, and Hindsight or a calendar is connected (the look ahead)
 3. new mail has arrived that is neither a newsletter nor from a sender whose last three mails nobody needed, and the last look was at least three hours ago
 4. a chat with new messages from you has been quiet for 20 minutes
-5. it is past 15:00 and today's idea is still missing
+5. it is past `inward_hour` on a weekday, you have written something since `inward_days` ago, and today's inward review has not run
+6. it is past 15:00 and today's idea is still missing
 
 It does nothing in quiet hours, during a pause, while another run is working, or after 12 runs in a day.
 
 ## 2. A run reads and looks things up
 
-There are two kinds.
+There are three kinds.
 
 ### A follow-up run
 
@@ -108,6 +110,16 @@ It starts from what Hindsight knows about you, the titles of your chats from the
 
 It collects about five candidates, drops what you already have or turned down, and researches the best one or two. It often ends without an idea.
 
+### An inward review
+
+Off until you set `inward_hour` (for example to 8). Then on a weekday morning after that hour it turns around and looks at how you and your assistants have been working together. It reads the chats you took part in since `inward_days` ago — the newest ones, up to `chats_per_run` — from this profile and from the [other profiles](profiles.md) you added. `coverage` says for each profile how many of its chats are in that list, and which could not be read; a review cannot pass for complete when a profile gave nothing.
+
+It looks for friction, not for a summary: an instruction it had to be told more than once, a correction, work that was asked for and left unfinished, a check repeated by hand that one step could settle. Every finding names its chat and quotes it, and code refuses the note unless every quote stands word for word in a chat this run read.
+
+It offers one note, kind `inward`: what was reviewed (and what could not be), the sticking points, then proposals — a skill, a schedule, a setting or a dedicated assistant — each with what it would save. The note says you choose before anything is done. The run itself cannot change anything, like every other: it reads and offers. If there is no friction worth the interruption, it sends nothing.
+
+It marks no chat as read: the next follow-up run still sees what was said there.
+
 ### What it can look up
 
 | | |
@@ -125,6 +137,7 @@ Hermes' own `session_search` returns whole stretches of a chat, tool calls inclu
 The model only offers a note. Plain code refuses it when
 
 - its source was not opened in that same run
+- for kind inward, a quote that is not word for word in a chat it read
 - it repeats a note from the last 45 days
 - you muted the topic, or answered `stop` to it
 - three notes are already waiting
@@ -152,6 +165,7 @@ They are sent in this order when several wait:
 | `follow_up` | news on something running |
 | `reminder` | something that waits for you alone and has been lying for three days or longer. Once per thread, one a day |
 | `idea` | something new for you |
+| `inward` | how you and your assistants worked together: the sticking points, and what could make them smoother. You choose before anything is done |
 
 ## 4. A second script sends it
 

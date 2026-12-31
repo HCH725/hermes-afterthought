@@ -31,6 +31,7 @@ For everything else, a few settings go a long way:
 | fewer notes | `level: quiet`, or take kinds out of `note_kinds` |
 | no notes at night or in the morning | `quiet_start`, `quiet_end` |
 | no reminders about things I left lying | `reminders_per_day: 0` |
+| a weekday review of how you and your assistants work together | `inward_hour: 8` |
 | nothing about failed jobs or checks | `failed_jobs: false`, `failed_pulls: false` |
 | to sleep in on Saturday and Sunday | `weekend_quiet_end: "10:00"` |
 | lower cost | `idea_hour: -1` first, then a lower `runs_per_day` |
@@ -53,7 +54,7 @@ The defaults in these tables are the ones of `normal`.
 | `quiet_end` | 08:00 | | until here. The same time twice turns quiet hours off |
 | `weekend_quiet_start` | empty | | the same for the nights before Saturday and Sunday. Empty uses `quiet_start` |
 | `weekend_quiet_end` | empty | | the same for Saturday and Sunday morning. Empty uses `quiet_end` |
-| `note_kinds` | heads_up, answer, prepared, follow_up, reminder, idea | | the kinds you want, [explained here](how-it-works.md#kinds-of-notes) |
+| `note_kinds` | heads_up, answer, prepared, follow_up, reminder, idea, inward | | the kinds you want, [explained here](how-it-works.md#kinds-of-notes) |
 | `note_length` | 700 | 100 to 3000 | characters |
 | `note_expires_hours` | 36 | 1 to 336 | a note that could not be sent by then is dropped. A run can set an earlier time |
 | `waiting_notes` | 3 | 1 to 20 | while this many wait to be sent, new ones are refused |
@@ -88,6 +89,14 @@ The defaults in these tables are the ones of `normal`.
 | `ideas_per_day` | 1 | 0 to 10 | each one is a run of its own, the most expensive kind |
 | `idea_gap_minutes` | 120 | 0 to 1440 | shortest time between two |
 | `idea_angles` | empty | | your own starting points, used in turn. Empty uses the [built-in seven](how-it-works.md#an-idea-run) |
+
+## Inward review
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `inward_hour` | -1 | -1 to 23 | from this hour on weekday mornings. -1, the default, turns the review off |
+| `inward_days` | 1 | 1 to 14 | how far back it reads the chats |
+| `inward_weekdays` | true | | weekday mornings only. Off also looks on Saturday and Sunday |
 
 ## Look ahead
 

@@ -5,6 +5,7 @@
 | What | Goes to |
 |---|---|
 | Parts of your finished chats, after Hermes' secret redaction | the model your cron jobs use |
+| On weekday mornings, the chats you took part in since `inward_days` ago, for the inward review, after the same redaction | the same model |
 | Senders and subjects of new mail, mails it opens, calendar entries, reminders, if connected | the same model |
 | Questions and searches | your Hindsight server, if you use one |
 | Web searches | your search provider in Hermes. They can hint at what you are working on |
@@ -17,7 +18,7 @@ If you do not want your mail to reach that model, leave `gmail` off, or choose a
 
 ## What a run can do
 
-A run gets web search, page reading, a search over your earlier chats, read-only GitHub lookups, Hindsight recall, and mail, calendar and reminders if you connected them. Every other tool is blocked by a hook, including the tools of your MCP servers. It cannot write files, run commands or send anything except its note. It offers to do things, and you say yes in the chat.
+A run gets web search, page reading, a search over your earlier chats, read-only GitHub lookups, Hindsight recall, and mail, calendar and reminders if you connected them. Every other tool is blocked by a hook, including the tools of your MCP servers. It cannot write files, run commands or send anything except its note. It offers to do things, and you say yes in the chat. An inward review is held to the same rule: its note can propose a skill, schedule, setting or dedicated assistant, and nothing is carried out.
 
 As with any agent that reads the web and private data, a malicious page could try to steer a run. Read-only tools and the limit on lookups keep the damage small, but do not make it impossible. After reading mail or a calendar, a run is [limited further](mail-and-calendar.md#mail-from-strangers).
 
@@ -63,6 +64,7 @@ On top of that:
 - The source check takes 2,000 to 5,000 input tokens per note, and mostly 400 to 3,000 output tokens (9,000 at worst).
 - With Hindsight, the look ahead and the idea run each ask your server one long question, which runs on that server's own model. One look ahead used 167,000 input tokens there.
 - Mail adds runs. In one inbox with about seven mails a day, half of them newsletters, it came to four or five extra runs on a normal day. Since 0.7 a sender whose last three mails no run opened starts none.
+- The inward review adds one run on a weekday, once `inward_hour` is set, when you wrote something in the days before. It reads up to `chats_per_run` chats; the default `-1` keeps it off.
 - Something you asked it to watch outside GitHub adds a run a day until it has happened.
 
 On a model without prompt caching you pay for all of the input.

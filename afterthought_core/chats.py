@@ -86,6 +86,19 @@ def last_user_activity(path: Path, skip_sources: list[str], now: float) -> float
     return 0.0
 
 
+def spoken(path: Path, skip_sources: list[str], since: float) -> bool:
+    """Whether the user wrote in any chat since then."""
+    marks = ",".join("?" * len(skip_sources)) or "''"
+    with closing(_open(path)) as db:
+        rows = db.execute(
+            f"""SELECT m.content, m.display_kind FROM messages m JOIN sessions s ON s.id=m.session_id
+                WHERE m.role='user' AND m.timestamp>? AND m.content<>'' AND s.source NOT IN ({marks})
+                ORDER BY m.timestamp DESC LIMIT 50""",
+            (since, *skip_sources),
+        ).fetchall()
+    return any(_typed(r) for r in rows)
+
+
 def finished(path: Path, seen: dict[str, int], cfg: Settings, now: float, limit: int = 0) -> list[Chat]:
     """Chats with new words from the user that have gone quiet, most recent first."""
     marks = ",".join("?" * len(cfg.skip_sources)) or "''"
@@ -116,6 +129,31 @@ def finished(path: Path, seen: dict[str, int], cfg: Settings, now: float, limit:
             if len(chats) >= (limit or cfg.chats_per_run):
                 break
     return chats
+
+
+def recent(path: Path, skip_sources: list[str], since: float, until: float) -> list[Chat]:
+    """Chats the user took part in between then and now, most recent first. Nothing is marked as read."""
+    marks = ",".join("?" * len(skip_sources)) or "''"
+    found: list[Chat] = []
+    with closing(_open(path)) as db:
+        heads = db.execute(
+            f"""SELECT s.id, s.title, s.source, MAX(m.id) AS last_id, MAX(m.timestamp) AS last_at
+                FROM messages m JOIN sessions s ON s.id=m.session_id
+                WHERE m.timestamp>=? AND m.timestamp<=? AND s.source NOT IN ({marks})
+                GROUP BY s.id ORDER BY last_at DESC""",
+            (since, until, *skip_sources),
+        ).fetchall()
+        for head in heads:
+            rows = db.execute(
+                """SELECT id, role, content, timestamp, display_kind FROM messages
+                   WHERE session_id=? AND timestamp>=? AND timestamp<=? AND role IN ('user','assistant') AND content<>''
+                   ORDER BY id""",
+                (head["id"], since, until),
+            ).fetchall()
+            if not any(r["role"] == "user" and _typed(r) for r in rows):
+                continue
+            found.append(Chat(head["id"], head["title"] or "", head["source"], head["last_id"], head["last_at"], _turns(rows)))
+    return found
 
 
 def _turns(rows: list[sqlite3.Row]) -> list[tuple[str, float, str]]:

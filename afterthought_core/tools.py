@@ -25,6 +25,7 @@ NEEDED = {"afterthought_begin", "afterthought_thread", "afterthought_note", "aft
 LINK = re.compile(r"https?://\S+")
 SEEN_VERDICTS = ("used", "known", "outdated")  # what a run may conclude. Only the user themselves can say stop
 MIN_WORDS = 8  # characters. A bare "yes" can belong to anything
+QUOTE_MIN = 6  # characters. An inward finding must quote the chat it comes from
 REFUSALS = 2  # how often a run is sent back for what it left out
 FROM_OTHERS = ("mail:", "calendar", "google_calendar")  # refs whose text a stranger may have written: a mail, an invitation
 
@@ -105,6 +106,11 @@ NOTE = _schema(
         "why_now": {**STR, "description": "Why it is worth an interruption today. Kept for the log, not sent."},
         "topic": {**STR, "description": "Two or three words that name the subject. Reuse the topic of earlier notes on it."},
         "source": {**STR, "description": "The ref or opened URL that backs it up."},
+        "quotes": {
+            "type": "array",
+            "description": "Only for kind inward: for every finding the exact words of the user or the assistant, and the chat they stand in.",
+            "items": {"type": "object", "required": ["chat", "words"], "properties": {"chat": STR, "words": STR}},
+        },
         "thread_id": {"type": "integer"},
         "asked_for": {"type": "boolean", "description": (
             "True when this tells the user what they asked to be told: the asked_for of that thread_id has happened, or its look_by "
@@ -418,7 +424,11 @@ class Tools:
             thread_id=args.get("thread_id"), asked=asked, again="again" in promise, despite=str(args.get("despite") or "").strip(),
         )
         draft.why_now += f" (despite an earlier run: {draft.despite})" if draft.despite else ""
-        reason = gate.objection(store, cfg, draft, store.evidence(run["id"]), now) or self._unsupported(store, cfg, draft, run["id"], now)
+        reason = (
+            gate.objection(store, cfg, draft, store.evidence(run["id"]), now)
+            or self._inward_quotes(store, run["id"], draft.kind, args.get("quotes"))
+            or self._unsupported(store, cfg, draft, run["id"], now)
+        )
         # What the user waits for is not dropped because it could not be sent in time.
         expires = _when(args["expires_at"], cfg) if args.get("expires_at") else None if asked else now + cfg.note_expires_hours * 3600
         if source.startswith("mail:"):  # the sender is shown below the note, and the inbox may be gone by then
@@ -433,6 +443,23 @@ class Tools:
         if asked and not reason:
             watch.told(store, thread, number, now)
         return {"queued": False, "held_back_because": reason} if reason else {"queued": True, "number": number}
+
+    def _inward_quotes(self, store: Store, run_id: int, kind: str, quotes: Any) -> str | None:
+        """An inward review stands on what the chats say: every quote must be in a chat this run read."""
+        if kind != "inward":
+            return None
+        if not isinstance(quotes, list) or not quotes:
+            return "an inward note needs quotes: for every finding the chat ref and the exact words it quotes"
+        for quote in quotes:
+            chat = str(quote.get("chat") or "").strip() if isinstance(quote, dict) else ""
+            words = " ".join(str(quote.get("words") or "").split()) if isinstance(quote, dict) else ""
+            if not chat.startswith("chat:") or chat not in store.evidence(run_id):
+                return f"quote {words[:60]!r}: name a chat you read in this run, chat:<id>"
+            if len(words) < QUOTE_MIN:
+                return f"a quote from {chat} is too short to show anything: at least {QUOTE_MIN} characters"
+            if words not in " ".join(store.evidence_text(run_id, chat).split()):
+                return f"these words are not in {chat}: {words[:90]!r}"
+        return None
 
     def _unsupported(self, store: Store, cfg: settings.Settings, draft: gate.Draft, run_id: int, now: float) -> str | None:
         """Why the source does not carry this note, or None. A check that cannot run holds nothing back, status shows it."""

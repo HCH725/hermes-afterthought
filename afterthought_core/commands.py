@@ -16,7 +16,7 @@ HELP = """/afterthought             what it is doing
 /afterthought setup [to]  start, and send notes to this chat (or to, e.g. telegram:12345)
 /afterthought why         the last runs, and what was held back
 /afterthought threads     what it keeps an eye on
-/afterthought now [idea]  run right away
+/afterthought now [idea | inward]  run right away
 /afterthought google      how to connect Gmail and Google Calendar, and whether it works
 /afterthought settings    what you changed, and what does not fit
 /afterthought off [2h | 3d | today | 2026-12-28]   pause, for good or until then
@@ -247,7 +247,8 @@ class Commands:
 
     def _do_now(self, rest: list[str], here: str) -> str:
         store = self.store()
-        store.set("force", "idea" if rest[:1] == ["idea"] else "follow_up")
+        what = rest[0].lower() if rest and rest[0].lower() in ("idea", "inward") else "follow_up"
+        store.set("force", what)
         jobs.run_now(self.ctx, terminal=self.terminal_mode)
         # In a terminal the run is over by now. The script clears this mark when it starts one, and cron reports a
         # success either way.
@@ -302,7 +303,7 @@ class Commands:
     # -- terminal --------------------------------------------------------------
 
     def argparse(self, parser: Any) -> None:
-        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea], google, settings, on, off, mute, drop <thread>, <note> <reaction>, remove")
+        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea|inward], google, settings, on, off, mute, drop <thread>, <note> <reaction>, remove")
         parser.set_defaults(func=self.terminal)
 
     def terminal(self, args: Any) -> None:

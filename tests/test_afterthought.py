@@ -616,6 +616,31 @@ class WakeTest(Base):
         self.assertFalse(due(updated=NOON - HOUR, day=NOON + 20 * HOUR, check=NOON + 2 * HOUR), "seen on the last day")
         self.assertFalse(due(updated=NOON - week, day=NOON + 30 * HOUR))
 
+    def test_the_inward_review_comes_once_on_a_weekday_morning(self):
+        self.store.mark_seen({"a": 1})
+        cfg = Settings(timezone="UTC", inward_hour=8, inward_days=1)
+        wed = datetime(2026, 12, 23, 8, 7, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(self.wake(wed, cfg), "inward")
+        run = self.store.start_run("inward", {}, wed)
+        self.assertIsNone(self.wake(wed + 60, cfg), "a run is in flight")
+        self.store.finish_run(run, "", [], wed + 90)
+        self.assertIsNone(self.wake(wed + HOUR, cfg), "one a day")
+
+    def test_the_inward_review_waits_for_the_hour_a_weekday_and_something_said(self):
+        self.store.mark_seen({"a": 1})
+        week = Settings(timezone="UTC", inward_hour=8, inward_days=7)
+        wed = datetime(2026, 12, 23, 8, 7, tzinfo=timezone.utc).timestamp()
+        early = datetime(2026, 12, 23, 7, 7, tzinfo=timezone.utc).timestamp()
+        sat = datetime(2026, 12, 26, 8, 7, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(self.wake(wed, week), "inward")
+        self.assertIsNone(self.wake(early, week), "not before the hour")
+        self.assertIsNone(self.wake(sat, week), "weekdays only")
+        self.assertEqual(self.wake(sat, dataclasses.replace(week, inward_weekdays=False)), "inward")
+        self.assertIsNone(self.wake(wed, dataclasses.replace(week, inward_hour=-1)))
+        self.assertIsNone(self.wake(wed, dataclasses.replace(week, note_kinds=["answer"])))
+        late = datetime(2026, 12, 24, 8, 7, tzinfo=timezone.utc).timestamp()
+        self.assertIsNone(self.wake(late, dataclasses.replace(week, inward_days=1)), "nothing said since")
+
 
 class ObjectionTest(Base):
     def object(self, cfg=UTC, **over):
@@ -1237,6 +1262,48 @@ class RunTest(RunBase):
         self.assertIn("error", json.loads(self.tools.reply({"number": 9, "verdict": "used"})))
 
 
+class InwardTest(RunBase):
+    """The review that looks at how the user and the assistants have worked together."""
+
+    def setUp(self):
+        super().setUp()
+        self.store.set("next_mode", "inward")
+
+    def offer(self, **over):
+        return self.call("note", **{
+            "kind": "inward", "text": "You told me twice to check the config, and the second time I had still not run the check.",
+            "topic": "checking", "why_now": "the same instruction came up twice", "source": "chat:a", **over})
+
+    def test_an_inward_run_reads_the_chats_of_the_window(self):
+        got = self.call("begin")
+        self.assertEqual([c["ref"] for c in got["recent_chats"]], ["chat:a"])
+        self.assertEqual(got["recent_chats"][0]["excerpt"], "user: key [key] is new")
+        self.assertEqual(got["coverage"], [{"profile": "default", "chats": 1}])
+        self.assertIn("since", got["window"])
+        self.assertIn("looks inward", got["instructions"])
+
+    def test_every_finding_must_quote_a_chat_this_run_read(self):
+        self.call("begin")
+        held = self.offer()
+        self.assertFalse(held["queued"])
+        self.assertIn("quotes", held["held_back_because"])
+        held = self.offer(quotes=[{"chat": "chat:a", "words": "I never said that"}])
+        self.assertIn("not in chat:a", held["held_back_because"])
+        held = self.offer(quotes=[{"chat": "chat:nope", "words": "key [key] is new"}])
+        self.assertIn("name a chat you read in this run", held["held_back_because"])
+        held = self.offer(quotes=[{"chat": "chat:a", "words": "key"}])
+        self.assertIn("too short", held["held_back_because"])
+        ok = self.offer(quotes=[{"chat": "chat:a", "words": "key [key] is new"}])
+        self.assertTrue(ok["queued"])
+        self.assertEqual(self.store.one("SELECT kind FROM notes WHERE id=?", ok["number"])["kind"], "inward")
+
+    def test_the_review_leaves_the_chats_to_the_follow_up_run(self):
+        self.call("begin")
+        self.finish(summary="nothing to propose")
+        self.assertEqual(self.store.seen(), {})
+        self.assertEqual([r["mode"] for r in self.store.rows("SELECT mode FROM runs")], ["inward"])
+
+
 class ProfilesTest(RunBase):
     """Two profiles beside the own one: work, with a memory of its own, and bot, where others write."""
 
@@ -1297,6 +1364,28 @@ class ProfilesTest(RunBase):
         (self.home / "profiles" / "bot" / "state.db").unlink()
         self.assertEqual([c["ref"] for c in self.call("begin")["finished_chats"]], ["chat:a"])
         self.assertAlmostEqual(profiles.last_user_activity(self.cfg, self.home, self.now), self.now - 2 * HOUR, delta=5)
+
+    def test_an_inward_run_reports_each_profile(self):
+        self.store.set("next_mode", "inward")
+        got = self.call("begin")
+        self.assertEqual([(c["ref"], c.get("profile")) for c in got["recent_chats"]],
+                         [("chat:work/a", "work"), ("chat:bot/a", "bot"), ("chat:a", None)])
+        coverage = {c["profile"]: c for c in got["coverage"]}
+        self.assertEqual(coverage["default"], {"profile": "default", "chats": 1})
+        self.assertEqual(coverage["work"], {"profile": "work", "chats": 1})
+        self.assertEqual(coverage["bot"], {"profile": "bot", "chats": 1})
+
+    def test_an_inward_run_names_what_it_could_not_read(self):
+        (self.home / "profiles" / "work" / "state.db").write_text("not a database, but long enough to look like one" * 30)
+        (self.home / "profiles" / "bot" / "state.db").unlink()
+        self.cfg.extra_profiles.append("gone")
+        self.store.set("next_mode", "inward")
+        got = self.call("begin")
+        coverage = {c["profile"]: c for c in got["coverage"]}
+        self.assertIn("could not be read", coverage["work"]["status"])
+        self.assertEqual(coverage["bot"], {"profile": "bot", "status": "no chats yet"})
+        self.assertEqual(coverage["gone"], {"profile": "gone", "status": "no such profile"})
+        self.assertEqual([c["ref"] for c in got["recent_chats"]], ["chat:a"])
 
     def test_searching_takes_turns(self):
         def matching(home, query, *_, **__):
@@ -1500,6 +1589,12 @@ class CronTest(Base):
         self.assertIn("has not begun", commands.run([]))
         self.assertIn("/afterthought why", now(self.home))
         self.assertNotIn("has not begun", commands.run([]))
+
+    def test_now_can_ask_for_an_inward_review(self):
+        commands = Commands(self.ctx)
+        commands.run(["setup", "telegram:1"])
+        self.assertIn("Started", commands.run(["now", "inward"]))
+        self.assertEqual(self.store.get("force"), "inward")
 
 
 def pull(state="OPEN", checks="SUCCESS", comments=0, number=4, failed=(), draft=False):

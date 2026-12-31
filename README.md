@@ -26,6 +26,8 @@ Nobody had asked. It had read the chat about the migration, opened the health pa
 
 **Has one idea a day.** It takes something you own, build or once wished for, researches it, and suggests one concrete step. Every idea starts from another angle.
 
+**Looks inward once a day, if you turn it on.** With `inward_hour` set, weekday mornings it reads the chats you had since the day before — from the [other profiles](docs/profiles.md) you added too — and finds what cost you words: an instruction you had to give twice, a correction, work left unfinished. It quotes the chats it reports, says which profile it could not read, and proposes a skill, a schedule, a setting or a dedicated assistant. You choose before anything is done. Off by default.
+
 **Lets nothing drop.** With [Hindsight](https://hindsight.ai) connected, it asks once a day what is coming up and what is still open. Every point gets an answer: it is followed, or looked up and found done, or dropped with a reason you can read. Something that has been waiting for you alone for days gets one reminder, and another only if you answer "later".
 
 **Checks itself.** Code makes sure that weekdays fit their dates. Then a second model call compares the note with the source it names. If the source says something else, or if something old is presented as new, the note is held back.
@@ -63,7 +65,7 @@ Answer a note as you would answer a person. The assistant has the note in its co
 | `/afterthought` | what it is doing, and whether Hindsight answers |
 | `/afterthought why` | the last runs: what it considered, what became of open points, what it held back and why |
 | `/afterthought threads` | what it keeps an eye on |
-| `/afterthought now`, `now idea` | run right away |
+| `/afterthought now`, `now idea`, `now inward` | run right away |
 | `/afterthought google` | how to connect Gmail and Google Calendar, and whether they answer |
 | `/afterthought settings` | what you changed, and what does not fit |
 | `/afterthought off`, `on` | pause, resume. `off 2h`, `off 3d`, `off today` and `off 2026-12-28` end by themselves |
